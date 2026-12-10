@@ -277,7 +277,7 @@ export async function simpanKKTPMapel(mapel, interval, ns = "") {
   } catch(e) { return { status:"error", message:e.message }; }
 }
 
-export const RAPOR_DEFAULT = { persenSumatif: 70, persenSAS: 30, sasAsesmen: null };
+export const RAPOR_DEFAULT = { persenSumatif: 70, persenSAS: 30, sasAsesmen: null, asesmen: {} };
 export async function getPengaturanRapor(ns = "") {
   try {
     const d = bersihDoc(await cfgGet(ns, "rapor"));
@@ -288,7 +288,9 @@ export async function simpanPengaturanRapor(p, ns = "") {
   try {
     const ps = Number(p.persenSumatif), pa = Number(p.persenSAS);
     if (!(ps >= 0) || !(pa >= 0) || ps + pa !== 100) return { status:"error", message:"Persentase Sumatif + SAS harus 100." };
-    await cfgSet(ns, "rapor", { persenSumatif: ps, persenSAS: pa, sasAsesmen: Array.isArray(p.sasAsesmen) ? p.sasAsesmen : null });
+    // asesmen: { "Sumatif 1": { semester: "ganjil"|"genap"|"", sas: true|false } }
+    const asesmen = (p.asesmen && typeof p.asesmen === "object") ? p.asesmen : {};
+    await cfgSet(ns, "rapor", { persenSumatif: ps, persenSAS: pa, sasAsesmen: Array.isArray(p.sasAsesmen) ? p.sasAsesmen : null, asesmen });
     return { status:"success" };
   } catch(e) { return { status:"error", message:e.message }; }
 }

@@ -4415,35 +4415,51 @@ const _cacheRekapTP = new Map(); // `${ns}|${mapel}` → data terakhir (tampil c
 function TabRekapTP({ addToast, mapelList, ns = "" }) {
   mapelList = mapelList || DEFAULT_MAPEL;
   const kunciMapelTP = "rekaptp_mapel_" + (ns || "default");
+  const kunciSem = "rekaptp_sem_" + (ns || "default");
   const [mapel, setMapelState] = useState(() => {
     let tersimpan = ""; try { tersimpan = localStorage.getItem(kunciMapelTP) || ""; } catch {}
     return mapelList.includes(tersimpan) ? tersimpan : (mapelList[0] || "");
   });
   const setMapel = (m) => { setMapelState(m); try { localStorage.setItem(kunciMapelTP, m); } catch {} };
   useEffect(() => { if (mapelList.length && !mapelList.includes(mapel)) setMapelState(mapelList[0]); }, [mapelList]);
+  const [semester, setSemesterState] = useState(() => {
+    let t = ""; try { t = localStorage.getItem(kunciSem) || ""; } catch {}
+    if (t === "ganjil" || t === "genap") return t;
+    return new Date().getMonth() >= 6 ? "ganjil" : "genap"; // Juli–Des ganjil, Jan–Jun genap
+  });
+  const setSemester = (v) => { setSemesterState(v); try { localStorage.setItem(kunciSem, v); } catch {} };
   const [galat, setGalat] = useState("");
   const [diperbarui, setDiperbarui] = useState(null);
   const reqRef = useRef(0);
   const [sub, setSub] = useState("tp");
   const [loading, setLoading] = useState(false);
-  const [data, setData] = useState(null); // {hasil, soalPerAsesmen, tpMaster, kktp, bobotObj, bobotEsai, rapor}
-  const [siswaPilih, setSiswaPilih] = useState("");
+  const [data, setData] = useState(null);
   const [persenSumatif, setPersenSumatif] = useState(70);
-  const [sasPilih, setSasPilih] = useState({}); // {asesmen: true}
+  const [cfg, setCfg] = useState({}); // {asesmen: {semester, sas}}
   const [savingRapor, setSavingRapor] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [lihatDeskripsi, setLihatDeskripsi] = useState(false);
+  const [detailNisn, setDetailNisn] = useState(null);
+  const [panelAtur, setPanelAtur] = useState(false);
 
   const terapkan = (d) => {
     setData(d);
     setPersenSumatif(Number(d.rapor.persenSumatif));
-    const pil = {};
-    d.daftarAsesmen.forEach(a => { pil[a] = TPX.adalahSAS(a, d.rapor.sasAsesmen); });
-    setSasPilih(pil);
+    const simpan = d.rapor.asesmen || {};
+    const peta = {};
+    d.daftarAsesmen.forEach(a => {
+      const c = simpan[a] || {};
+      peta[a] = {
+        semester: c.semester !== undefined ? c.semester : TPX.tebakSemester(a),
+        sas: c.sas !== undefined ? !!c.sas : TPX.adalahSAS(a, d.rapor.sasAsesmen),
+      };
+    });
+    setCfg(peta);
+    setPanelAtur(Object.values(peta).some(c => !c.semester)); // buka otomatis hanya bila ada yang belum ditentukan
   };
   const muat = useCallback(async (paksa = false) => {
     if (!mapel) return;
-    const idReq = ++reqRef.current;                 // hasil permintaan lama (mapel sebelumnya) diabaikan
+    const idReq = ++reqRef.current;
     const kc = ns + "|" + mapel;
     const cache = _cacheRekapTP.get(kc);
     setGalat("");
@@ -4456,7 +4472,7 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
       if (h.status !== "success") throw new Error(h.message || "Gagal mengambil hasil ujian");
       if (sp.status !== "success") throw new Error(sp.message || "Gagal mengambil soal");
       const hasil = h.data;
-      const daftarAsesmen = [...new Set(hasil.map(x => x.asesmen).filter(Boolean))];
+      const daftarAsesmen = [...new Set(hasil.map(x => x.asesmen).filter(Boolean))].sort((a, b) => a.localeCompare(b, "id", { numeric: true }));
       const d = {
         hasil, soalPerAsesmen: sp.data, daftarAsesmen,
         tpMaster: (t.data || {})[mapel] || [],
@@ -4477,88 +4493,101 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
   }, [mapel, ns]);
   useEffect(() => { muat(false); }, [muat]);
 
-  const hasilTersaring = data ? data.hasil : [];
-  const sasDaftar = Object.keys(sasPilih).filter(a => sasPilih[a]);
+  // ── turunan data untuk semester terpilih ──
+  const asesmenSem = data ? data.daftarAsesmen.filter(a => cfg[a] && cfg[a].semester === semester) : [];
+  const namaSAS = asesmenSem.filter(a => cfg[a].sas);
+  const namaSumatif = asesmenSem.filter(a => !cfg[a].sas);
+  const belumDitentukan = data ? data.daftarAsesmen.filter(a => cfg[a] && !cfg[a].semester) : [];
+  const hasilSem = data ? data.hasil.filter(h => asesmenSem.includes(h.asesmen)) : [];
+  const soalSem = {};
+  if (data) asesmenSem.forEach(a => { soalSem[a] = data.soalPerAsesmen[a] || []; });
 
   const rekap = data ? TPX.bangunRekapTP({
-    hasilList: hasilTersaring, soalPerAsesmen: data.soalPerAsesmen, tpMaster: data.tpMaster, skorFn: skorOtomatis,
+    hasilList: hasilSem, soalPerAsesmen: soalSem, tpMaster: data.tpMaster, skorFn: skorOtomatis,
     kktp: data.kktp, getKriteria, bobotObj: data.bobotObj, bobotEsai: data.bobotEsai,
   }) : null;
   const rapor = data ? TPX.hitungRapor({
-    hasilList: hasilTersaring, persenSumatif, persenSAS: 100 - persenSumatif, sasAsesmen: sasDaftar, bobotObj: data.bobotObj, bobotEsai: data.bobotEsai,
+    hasilList: hasilSem, persenSumatif, persenSAS: 100 - persenSumatif, sasAsesmen: namaSAS, bobotObj: data.bobotObj, bobotEsai: data.bobotEsai,
   }) : [];
+  const raporByNisn = new Map(rapor.map(r => [r.nisn, r]));
+  const swByNisn = new Map(rekap ? rekap.siswa.map(s => [s.nisn, s]) : []);
+  const baris = rekap ? rekap.siswa : [];
   const deskripsiSiswa = (s) => rekap ? TPX.deskripsiCapaian(s.nama, rekap.tpList, s.tp, data.kktp, getKriteria) : "";
-  const siswaTerpilih = rekap && (rekap.siswa.find(s => s.nisn === siswaPilih) || rekap.siswa[0]);
+  const kat = (v) => v === null || v === undefined ? "-" : getKriteria(v, data.kktp);
+  const nilaiAkhirDari = (nisn) => raporByNisn.get(nisn)?.nilaiRapor ?? null;
+  const labelSem = semester === "ganjil" ? "Ganjil" : "Genap";
 
   const simpanRapor = async () => {
     setSavingRapor(true);
-    const d = await FS.simpanPengaturanRapor({ persenSumatif, persenSAS: 100 - persenSumatif, sasAsesmen: sasDaftar }, ns);
+    const d = await FS.simpanPengaturanRapor({ persenSumatif, persenSAS: 100 - persenSumatif, asesmen: cfg, sasAsesmen: Object.keys(cfg).filter(a => cfg[a].sas) }, ns);
     setSavingRapor(false);
-    if (d.status === "success") addToast("✅ Pengaturan rapor disimpan.", "success");
-    else addToast(d.message || "Gagal menyimpan", "error");
+    if (d.status === "success") {
+      addToast("✅ Pengaturan semester dan rumus nilai disimpan.", "success");
+      for (const [k, v] of _cacheRekapTP) if (k.startsWith(ns + "|")) _cacheRekapTP.delete(k);
+    } else addToast(d.message || "Gagal menyimpan", "error");
   };
 
   const ekspor = async () => {
-    if (!rekap || rekap.siswa.length === 0) return addToast("Belum ada data untuk diekspor.", "warning");
+    if (!rekap || baris.length === 0) return addToast("Belum ada data untuk diekspor.", "warning");
     setExporting(true);
     try {
       if (!window.XLSX) await new Promise((res, rej) => { const s = document.createElement("script"); s.src = "https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"; s.onload = res; s.onerror = rej; document.head.appendChild(s); });
       const X = window.XLSX, wb = X.utils.book_new();
-      const kat = (v) => v === null || v === undefined ? "-" : getKriteria(v, data.kktp);
-      // 1. Ringkasan per TP
+      // 1. Rekap TP
       const ws1 = X.utils.aoa_to_sheet([
+        ["No", "NISN", "Nama", "Kelas", ...rekap.tpList.map(t => t.kode), "TP Tinggi", "TP Rendah", "Nilai Akhir", "Kategori", "Deskripsi Capaian"],
+        ...baris.map((s, i) => { const tt = TPX.tpTertinggiTerendah(rekap.tpList, s.tp); const na = nilaiAkhirDari(s.nisn); return [i + 1, s.nisn, s.nama, s.kelas, ...rekap.tpList.map(t => s.tp[t.kunci]?.persen ?? ""), TPX.teksTP(tt.tinggi), TPX.teksTP(tt.rendah), na ?? "", kat(na), deskripsiSiswa(s)]; }),
+      ]);
+      ws1["!cols"] = [{ wch: 5 }, { wch: 14 }, { wch: 28 }, { wch: 10 }, ...rekap.tpList.map(() => ({ wch: 9 })), { wch: 40 }, { wch: 40 }, { wch: 11 }, { wch: 12 }, { wch: 100 }];
+      X.utils.book_append_sheet(wb, ws1, "Rekap TP");
+      // 2. Nilai semester
+      const ws2 = X.utils.aoa_to_sheet([
+        ["No", "NISN", "Nama", "Kelas", ...namaSumatif.map(a => TPX.labelSumatif(a)), "SAS", "Nilai Akhir", "Kategori", "Keterangan"],
+        ...rapor.map((r, i) => [i + 1, r.nisn, r.nama, r.kelas, ...namaSumatif.map(a => r.sumatif.find(x => x.asesmen === a)?.nilai ?? ""), r.nilaiSAS ?? "", r.nilaiRapor ?? "", kat(r.nilaiRapor), r.lengkap ? "" : "Komponen belum lengkap"]),
+      ]);
+      ws2["!cols"] = [{ wch: 5 }, { wch: 14 }, { wch: 28 }, { wch: 10 }, ...namaSumatif.map(() => ({ wch: 8 })), { wch: 8 }, { wch: 11 }, { wch: 12 }, { wch: 22 }];
+      X.utils.book_append_sheet(wb, ws2, `Nilai Semester ${labelSem}`);
+      // 3. Statistik TP
+      const ws3 = X.utils.aoa_to_sheet([
         ["Kode TP", "Deskripsi", "Jumlah Soal", "Jumlah Siswa", "Rata-rata (%)", "Siswa Tercapai", "% Tercapai", "Kurang", "Memadai", "Baik", "Istimewa"],
         ...rekap.tpList.map(t => { const r = rekap.ringkas[t.kunci]; return [t.kode, t.deskripsi, t.jumlahSoal, r.jumlahSiswa, r.rata ?? "-", r.tercapai, r.persenTercapai ?? "-", r.sebaran["Kurang"], r.sebaran["Memadai"], r.sebaran["Baik"], r.sebaran["Istimewa"]]; }),
       ]);
-      ws1["!cols"] = [{ wch: 10 }, { wch: 60 }, { wch: 11 }, { wch: 12 }, { wch: 13 }, { wch: 14 }, { wch: 11 }, { wch: 15 }, { wch: 11 }, { wch: 8 }, { wch: 8 }];
-      X.utils.book_append_sheet(wb, ws1, "Ringkasan TP");
-      // 2. Matriks siswa x TP
-      const ws2 = X.utils.aoa_to_sheet([
-        ["No", "NISN", "Nama", "Kelas", ...rekap.tpList.map(t => t.kode)],
-        ...rekap.siswa.map((s, i) => [i + 1, s.nisn, s.nama, s.kelas, ...rekap.tpList.map(t => s.tp[t.kunci]?.persen ?? "")]),
-        [], ["", "", "Rata-rata TP", "", ...rekap.tpList.map(t => rekap.ringkas[t.kunci].rata ?? "")],
-        ["", "", "% Siswa tercapai", "", ...rekap.tpList.map(t => rekap.ringkas[t.kunci].persenTercapai ?? "")],
-      ]);
-      ws2["!cols"] = [{ wch: 5 }, { wch: 14 }, { wch: 28 }, { wch: 10 }, ...rekap.tpList.map(() => ({ wch: 9 }))];
-      X.utils.book_append_sheet(wb, ws2, "Matriks TP");
-      // 3. Per siswa per TP (panjang) + kategori
+      ws3["!cols"] = [{ wch: 10 }, { wch: 60 }, { wch: 11 }, { wch: 12 }, { wch: 13 }, { wch: 14 }, { wch: 11 }, { wch: 9 }, { wch: 10 }, { wch: 8 }, { wch: 10 }];
+      X.utils.book_append_sheet(wb, ws3, "Statistik TP");
+      // 4. Detail siswa-TP
       const panjang = [["NISN", "Nama", "Kelas", "Kode TP", "Deskripsi TP", "Poin Didapat", "Poin Maks", "Capaian (%)", "Kategori", "Belum Dikoreksi"]];
-      rekap.siswa.forEach(s => rekap.tpList.forEach(t => { const c = s.tp[t.kunci]; if (c) panjang.push([s.nisn, s.nama, s.kelas, t.kode, t.deskripsi, c.dapat, c.max, c.persen ?? "", kat(c.persen), c.pending]); }));
-      const ws3 = X.utils.aoa_to_sheet(panjang);
-      ws3["!cols"] = [{ wch: 14 }, { wch: 28 }, { wch: 10 }, { wch: 10 }, { wch: 50 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 16 }, { wch: 15 }];
-      X.utils.book_append_sheet(wb, ws3, "Detail Siswa-TP");
-      // 4. Rapor
-      const byNisn = new Map(rekap.siswa.map(s => [s.nisn, s]));
-      const ws4 = X.utils.aoa_to_sheet([
-        ["No", "NISN", "Nama", "Kelas", `Rata-rata Sumatif (${persenSumatif}%)`, `SAS (${100 - persenSumatif}%)`, "Nilai Rapor", "Kategori", "Keterangan", "TP Tinggi", "TP Rendah", "Deskripsi Capaian TP"],
-        ...rapor.map((r, i) => { const sw = byNisn.get(r.nisn); const tt = sw ? TPX.tpTertinggiTerendah(rekap.tpList, sw.tp) : { tinggi: [], rendah: [] }; return [i + 1, r.nisn, r.nama, r.kelas, r.rataSumatif ?? "", r.nilaiSAS ?? "", r.nilaiRapor ?? "", kat(r.nilaiRapor), r.lengkap ? "" : "Komponen belum lengkap", TPX.teksTP(tt.tinggi), TPX.teksTP(tt.rendah), sw ? deskripsiSiswa(sw) : ""]; }),
-      ]);
-      ws4["!cols"] = [{ wch: 5 }, { wch: 14 }, { wch: 28 }, { wch: 10 }, { wch: 18 }, { wch: 12 }, { wch: 12 }, { wch: 16 }, { wch: 22 }, { wch: 40 }, { wch: 40 }, { wch: 100 }];
-      X.utils.book_append_sheet(wb, ws4, "Rapor Semester");
-      X.writeFile(wb, `Rekap_TP_${mapel.replace(/[^A-Za-z0-9]+/g, "_")}_${new Date().toISOString().slice(0, 10)}.xlsx`);
-      addToast("✅ Rekap TP berhasil diekspor.", "success");
+      baris.forEach(s => rekap.tpList.forEach(t => { const c = s.tp[t.kunci]; if (c) panjang.push([s.nisn, s.nama, s.kelas, t.kode, t.deskripsi, c.dapat, c.max, c.persen ?? "", kat(c.persen), c.pending]); }));
+      const ws4 = X.utils.aoa_to_sheet(panjang);
+      ws4["!cols"] = [{ wch: 14 }, { wch: 28 }, { wch: 10 }, { wch: 10 }, { wch: 50 }, { wch: 12 }, { wch: 10 }, { wch: 12 }, { wch: 12 }, { wch: 15 }];
+      X.utils.book_append_sheet(wb, ws4, "Detail Siswa-TP");
+      X.writeFile(wb, `Rekap_Nilai_TP_${mapel.replace(/[^A-Za-z0-9]+/g, "_")}_${labelSem}_${new Date().toISOString().slice(0, 10)}.xlsx`);
+      addToast("✅ Rekap berhasil diekspor.", "success");
     } catch (e) { addToast("Gagal ekspor: " + e.message, "error"); } finally { setExporting(false); }
   };
 
-  const Sel = ({ label, value, onChange, opts }) => (
-    <label className="text-xs font-bold uppercase tracking-wide text-slate-600 block">{label}
-      <select value={value} onChange={e => onChange(e.target.value)} className={inp + " mt-1"}>{opts.map(o => <option key={o}>{o}</option>)}</select>
-    </label>
-  );
-  const Sel_sub = [["tp", "📊 Per TP"], ["siswa", "👤 Per Siswa"], ["rapor", "🧾 Rapor Semester"]];
   const Chip = ({ persen }) => persen === null || persen === undefined
     ? <span className="text-slate-300">–</span>
     : <span className="px-1.5 py-0.5 text-xs font-bold" style={getKriteriaStyle(persen, data.kktp)}>{persen}</span>;
+  const NamaTombol = ({ s }) => (
+    <button onClick={() => setDetailNisn(s.nisn)} className="text-left font-medium underline decoration-dotted" style={{ color: "#003082" }} aria-label={"Detail " + s.nama}>{s.nama}</button>
+  );
   const belumAdaTP = rekap && rekap.tpList.length === 0;
   const adaPending = rekap && rekap.siswa.some(s => Object.values(s.tp).some(c => c.pending > 0));
-  const adaHasilLama = data && data.hasil.length > 0 && data.hasil.every(h => !h.detailJawaban);
+  const adaHasilLama = data && hasilSem.length > 0 && hasilSem.every(h => !h.detailJawaban);
+  const siswaDetail = detailNisn ? swByNisn.get(detailNisn) : null;
+  const subList = [["tp", "📊 Rekap TP"], ["nilai", `🧾 Rekap Nilai Semester ${labelSem}`], ["stat", "📈 Statistik Kelas"]];
+  const warnaKat = { Kurang: "#CC0000", Memadai: "#d97706", Baik: "#003082", Istimewa: "#16a34a" };
+  const teksSebaran = (sb) => ["Kurang", "Memadai", "Baik", "Istimewa"].map(k => `${k}: ${sb[k]}`).join(" · ");
+  const nilaiAkhirList = rapor.map(r => r.nilaiRapor).filter(v => v !== null);
+  const sebaranAkhir = { Kurang: 0, Memadai: 0, Baik: 0, Istimewa: 0 };
+  if (data) nilaiAkhirList.forEach(v => { sebaranAkhir[getKriteria(v, data.kktp)]++; });
 
   return (
     <div className="space-y-5">
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div>
-          <h2 className="text-xl font-black uppercase tracking-wide" style={{ color: "#003082" }}>Rekap TP & Rapor</h2>
-          <p className="text-sm text-slate-500">Capaian siswa per Tujuan Pembelajaran dan nilai rapor semester.</p>
+          <h2 className="text-xl font-black uppercase tracking-wide" style={{ color: "#003082" }}>Rekap Nilai TP</h2>
+          <p className="text-sm text-slate-500">Capaian siswa per Tujuan Pembelajaran dan nilai akhir semester.</p>
         </div>
         <div className="flex gap-2 flex-wrap items-center">
           <button onClick={() => muat(true)} disabled={loading} className={btn("slate")} aria-label="Muat ulang data">{loading ? "⏳ Memuat..." : "🔄 Muat Ulang"}</button>
@@ -4573,173 +4602,221 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
         </div>
       )}
 
-      <div className="bg-white p-4" style={{ border: "1px solid #e2e8f0", borderRadius: "0" }}>
-        <Sel label="Mata Pelajaran" value={mapel} onChange={setMapel} opts={mapelList} />
+      <div className="bg-white p-4 grid grid-cols-1 md:grid-cols-2 gap-3 items-end" style={{ border: "1px solid #e2e8f0", borderRadius: "0" }}>
+        <label className="text-xs font-bold uppercase tracking-wide text-slate-600 block">Mata Pelajaran
+          <select value={mapel} onChange={e => setMapel(e.target.value)} className={inp + " mt-1"} aria-label="Mata pelajaran">{mapelList.map(o => <option key={o}>{o}</option>)}</select>
+        </label>
+        <div>
+          <p className="text-xs font-bold uppercase tracking-wide text-slate-600 mb-1">Semester</p>
+          <div className="flex gap-1" role="group" aria-label="Pilih semester">
+            {[["ganjil", "Ganjil"], ["genap", "Genap"]].map(([v, l]) => (
+              <button key={v} onClick={() => setSemester(v)} aria-pressed={semester === v} className="flex-1 px-4 py-2 text-sm font-bold" style={{ background: semester === v ? "#003082" : "#e2e8f0", color: semester === v ? "#fff" : "#334155", borderRadius: 0 }}>{l}</button>
+            ))}
+          </div>
+        </div>
       </div>
 
+      {data && data.daftarAsesmen.length > 0 && (
+        <details className="bg-white" open={panelAtur} onToggle={e => setPanelAtur(e.currentTarget.open)} style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid " + (belumDitentukan.length ? "#d97706" : "#94a3b8") }}>
+          <summary className="cursor-pointer px-4 py-3 text-sm font-bold" style={{ color: "#b45309" }}>
+            ⚙️ Atur semester asesmen &amp; rumus nilai akhir{belumDitentukan.length > 0 && <span className="ml-2 px-2 py-0.5 text-xs text-white" style={{ background: "#d97706" }}>{belumDitentukan.length} asesmen belum ditentukan</span>}
+          </summary>
+          <div className="px-4 pb-4 space-y-4">
+            <p className="text-xs text-slate-500">Tentukan tiap asesmen masuk semester Ganjil atau Genap, dan centang bila itu Sumatif Akhir Semester (SAS). Pengaturan berlaku untuk semua mapel di kelas ini.</p>
+            <div className="space-y-2">
+              {data.daftarAsesmen.map(a => (
+                <div key={a} className="flex items-center gap-3 flex-wrap p-2" style={{ background: cfg[a]?.semester ? "#f8fafc" : "#fffbeb", border: "1px solid #e2e8f0" }}>
+                  <span className="text-sm font-medium flex-1" style={{ minWidth: 140 }}>{a}</span>
+                  <select value={cfg[a]?.semester || ""} onChange={e => setCfg(p => ({ ...p, [a]: { ...p[a], semester: e.target.value } }))} className={inp + " !w-auto"} aria-label={"Semester " + a}>
+                    <option value="">Belum ditentukan</option><option value="ganjil">Ganjil</option><option value="genap">Genap</option>
+                  </select>
+                  <label className="text-xs flex items-center gap-1 whitespace-nowrap"><input type="checkbox" checked={!!cfg[a]?.sas} onChange={e => setCfg(p => ({ ...p, [a]: { ...p[a], sas: e.target.checked } }))} aria-label={"SAS " + a} />SAS</label>
+                </div>
+              ))}
+            </div>
+            <div className="flex items-end gap-3 flex-wrap">
+              <label className="text-xs font-bold text-slate-600">Rata-rata Sumatif (%)
+                <input type="number" min={0} max={100} value={persenSumatif} onChange={e => setPersenSumatif(Math.min(100, Math.max(0, Number(e.target.value) || 0)))} className={inp + " mt-1 !w-28"} aria-label="Persen sumatif" />
+              </label>
+              <label className="text-xs font-bold text-slate-600">SAS (%)
+                <input type="number" value={100 - persenSumatif} readOnly className={inp + " mt-1 !w-28 bg-slate-100"} aria-label="Persen SAS" />
+              </label>
+              <button onClick={simpanRapor} disabled={savingRapor} className={btn("green")}>{savingRapor ? "Menyimpan..." : "💾 Simpan"}</button>
+            </div>
+            <p className="text-xs text-slate-500">Nilai Akhir = rata-rata sumatif × {persenSumatif}% + SAS × {100 - persenSumatif}%. Bila salah satu komponen belum ada, nilai memakai komponen yang ada dan diberi tanda *.</p>
+          </div>
+        </details>
+      )}
+
       <div className="flex gap-1 flex-wrap">
-        {Sel_sub.map(([id, label]) => (
+        {subList.map(([id, label]) => (
           <button key={id} onClick={() => setSub(id)} className="flex-1 sm:flex-none px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold" style={{ background: sub === id ? "#003082" : "#e2e8f0", color: sub === id ? "#fff" : "#334155", borderRadius: 0 }}>{label}</button>
         ))}
       </div>
 
       {loading && <p className="text-sm text-slate-400">Memuat data...</p>}
       {!loading && data && data.hasil.length === 0 && <div className="p-4 text-sm bg-white" style={{ border: "1px solid #e2e8f0" }}>Belum ada hasil ujian untuk {mapel}.</div>}
-      {!loading && adaHasilLama && <div className="p-3 text-xs" style={{ background: "#fff7ed", border: "1px solid #f59e0b", color: "#b45309" }}>Hasil ujian lama belum menyimpan rincian jawaban per soal, jadi tidak bisa dirinci per TP. Rapor semester tetap dapat dihitung.</div>}
+      {!loading && data && data.hasil.length > 0 && asesmenSem.length === 0 && (
+        <div className="p-4 text-sm bg-white" style={{ border: "1px solid #f59e0b", color: "#b45309" }}>Belum ada asesmen yang ditentukan sebagai semester {labelSem}. Buka "Atur semester asesmen" di atas, pilih semester untuk tiap asesmen, lalu Simpan.</div>
+      )}
+      {!loading && adaHasilLama && <div className="p-3 text-xs" style={{ background: "#fff7ed", border: "1px solid #f59e0b", color: "#b45309" }}>Hasil ujian lama belum menyimpan rincian jawaban per soal, jadi tidak bisa dirinci per TP. Nilai semester tetap dapat dihitung.</div>}
 
-      {!loading && data && rekap && data.hasil.length > 0 && (<>
-        <div className="text-xs text-slate-500">KKTP {data.kktpKhusus ? `khusus ${mapel}` : "umum"}: Kurang ≤ {data.kktp.pb}, Memadai ≤ {data.kktp.bk}, Baik ≤ {data.kktp.ck}, Istimewa di atasnya. TP dinyatakan <strong>tercapai</strong> bila Baik atau Istimewa.</div>
-        {adaPending && <div className="p-3 text-xs" style={{ background: "#fff7ed", border: "1px solid #f59e0b", color: "#b45309" }}>⏳ Ada soal isian/uraian yang belum dikoreksi. Soal itu belum dihitung dalam capaian TP; koreksi di menu Rekap Hasil lalu muat ulang halaman ini.</div>}
+      {!loading && data && rekap && hasilSem.length > 0 && (<>
+        <div className="text-xs text-slate-500">Semester {labelSem}: {asesmenSem.join(", ")}. KKTP {data.kktpKhusus ? `khusus ${mapel}` : "umum"}: Kurang ≤ {data.kktp.pb}, Memadai ≤ {data.kktp.bk}, Baik ≤ {data.kktp.ck}, Istimewa di atasnya. TP <strong>tercapai</strong> bila Baik atau Istimewa.</div>
+        {adaPending && <div className="p-3 text-xs" style={{ background: "#fff7ed", border: "1px solid #f59e0b", color: "#b45309" }}>⏳ Ada soal isian/uraian yang belum dikoreksi. Soal itu belum dihitung dalam capaian TP; koreksi di menu Rekap Hasil lalu tekan Muat Ulang.</div>}
 
         {sub === "tp" && (
-          <div className="space-y-5">
-            {belumAdaTP && <div className="p-4 text-sm bg-white" style={{ border: "1px solid #e2e8f0" }}>Belum ada soal yang diberi Kode TP untuk {mapel}. Isi Kode TP di Input Soal / Lihat Soal, atau lewat kolom Kode TP pada template Excel.</div>}
-            {!belumAdaTP && (<>
-              <div className="md:hidden space-y-2" aria-label="Ringkasan per TP (ponsel)">
-                {rekap.tpList.map(t => { const r = rekap.ringkas[t.kunci]; return (
-                  <div key={t.kunci} className="bg-white p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #003082" }}>
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-black">{t.kode}</span>
-                      <span className="text-xs text-slate-500">{t.jumlahSoal} soal{t.jumlahSoal > 0 && t.jumlahSoal < 3 && <span style={{ color: "#b45309" }}> ⚠</span>}</span>
-                    </div>
-                    <p className="text-xs text-slate-600 mt-1">{t.deskripsi || <span className="text-slate-300">(belum ada deskripsi)</span>}</p>
-                    <div className="flex items-center justify-between mt-2 text-sm">
-                      <span>Rata-rata: {r.rata === null ? "–" : <Chip persen={r.rata} />}</span>
-                      <span className="text-xs">Tercapai: {r.persenTercapai === null ? "–" : `${r.tercapai}/${r.jumlahSiswa} (${r.persenTercapai}%)`}</span>
-                    </div>
-                    <div className="mt-2" style={{ display: "flex", height: 10, width: "100%" }}>
-                      {[["Kurang", "#CC0000"], ["Memadai", "#d97706"], ["Baik", "#003082"], ["Istimewa", "#16a34a"]].map(([k, c]) => r.jumlahSiswa > 0 && r.sebaran[k] > 0 ? <div key={k} style={{ flex: r.sebaran[k], background: c }} /> : null)}
-                    </div>
-                  </div>); })}
+          <div className="space-y-3">
+            {belumAdaTP ? <div className="p-4 text-sm bg-white" style={{ border: "1px solid #e2e8f0" }}>Belum ada soal yang diberi Kode TP pada asesmen semester {labelSem}. Isi Kode TP di Input Soal / Lihat Soal, atau lewat kolom Kode TP pada template Excel.</div> : (<>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <p className="text-xs text-slate-400">Klik nama siswa untuk melihat rincian per TP. Geser tabel ke samping bila kolomnya banyak.</p>
+                <button onClick={() => setLihatDeskripsi(v => !v)} className={btn("slate") + " w-full sm:w-auto"} aria-pressed={lihatDeskripsi}>{lihatDeskripsi ? "🙈 Sembunyikan Deskripsi" : "👁 Tampilkan Deskripsi"}</button>
               </div>
-              <div className="hidden md:block bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
-                <table className="w-full text-sm" aria-label="Ringkasan per TP">
-                  <thead><tr style={{ background: "#003082", color: "#fff" }}>
-                    {["TP", "Deskripsi", "Soal", "Rata-rata", "Tercapai", "Sebaran"].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase tracking-wide">{h}</th>)}
-                  </tr></thead>
-                  <tbody>{rekap.tpList.map(t => { const r = rekap.ringkas[t.kunci]; return (
-                    <tr key={t.kunci} style={{ borderTop: "1px solid #f1f5f9" }}>
-                      <td className="px-3 py-2 font-black whitespace-nowrap">{t.kode}</td>
-                      <td className="px-3 py-2 text-slate-600">{t.deskripsi || <span className="text-slate-300">(belum ada deskripsi)</span>}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{t.jumlahSoal}{t.jumlahSoal > 0 && t.jumlahSoal < 3 && <span title="Kurang dari 3 soal: capaian kurang dapat diandalkan" style={{ color: "#b45309" }}> ⚠</span>}</td>
-                      <td className="px-3 py-2">{r.rata === null ? "–" : <Chip persen={r.rata} />}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{r.persenTercapai === null ? "–" : `${r.tercapai}/${r.jumlahSiswa} (${r.persenTercapai}%)`}</td>
-                      <td className="px-3 py-2"><div style={{ display: "flex", height: 12, width: 160 }} title={Object.entries(r.sebaran).map(([k, v]) => `${k}: ${v}`).join(", ")}>
-                        {[["Kurang", "#CC0000"], ["Memadai", "#d97706"], ["Baik", "#003082"], ["Istimewa", "#16a34a"]].map(([k, c]) => r.jumlahSiswa > 0 && r.sebaran[k] > 0 ? <div key={k} style={{ flex: r.sebaran[k], background: c }} /> : null)}
-                      </div></td>
-                    </tr>); })}</tbody>
-                </table>
-              </div>
-
               <div className="bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
-                <p className="px-3 pt-3 text-xs font-bold uppercase tracking-wide text-slate-600">Matriks capaian siswa per TP (%)</p>
-                <p className="px-3 pb-1 text-xs text-slate-400 md:hidden">Geser ke samping untuk melihat TP lainnya. Kolom nama tetap terlihat.</p>
-                <table className="w-full text-sm" aria-label="Matriks siswa per TP">
-                  <thead><tr style={{ background: "#f1f5f9" }}>
-                    <th className="text-left px-3 py-2 text-xs" style={{ position: "sticky", left: 0, background: "#f1f5f9", zIndex: 1, minWidth: 110 }}>Nama</th>
+                <table className="w-full text-sm" aria-label="Rekap TP">
+                  <thead><tr style={{ background: "#003082", color: "#fff" }}>
+                    <th className="text-left px-3 py-2 text-xs uppercase" style={{ position: "sticky", left: 0, background: "#003082", zIndex: 1, minWidth: 120 }}>Nama</th>
+                    <th className="text-left px-2 py-2 text-xs uppercase whitespace-nowrap">NISN</th>
                     {rekap.tpList.map(t => <th key={t.kunci} className="px-2 py-2 text-xs whitespace-nowrap" title={t.deskripsi}>{t.kode}</th>)}
+                    <th className="text-left px-3 py-2 text-xs uppercase" style={{ minWidth: 150 }}>TP Tinggi</th>
+                    <th className="text-left px-3 py-2 text-xs uppercase" style={{ minWidth: 150 }}>TP Rendah</th>
+                    <th className="px-3 py-2 text-xs uppercase whitespace-nowrap">Nilai Akhir</th>
+                    {lihatDeskripsi && <th className="text-left px-3 py-2 text-xs uppercase" style={{ minWidth: 280 }}>Deskripsi</th>}
                   </tr></thead>
-                  <tbody>{rekap.siswa.map(s => (
+                  <tbody>{baris.map(s => { const tt = TPX.tpTertinggiTerendah(rekap.tpList, s.tp); const r = raporByNisn.get(s.nisn); return (
                     <tr key={s.nisn} style={{ borderTop: "1px solid #f1f5f9" }}>
-                      <td className="px-3 py-1.5 text-xs sm:text-sm" style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1, minWidth: 110, maxWidth: 150 }}>{s.nama}</td>
+                      <td className="px-3 py-1.5 text-xs sm:text-sm" style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1, minWidth: 120, maxWidth: 170 }}><NamaTombol s={s} /></td>
+                      <td className="px-2 py-1.5 text-xs text-slate-500 whitespace-nowrap">{s.nisn}</td>
                       {rekap.tpList.map(t => <td key={t.kunci} className="px-2 py-1.5 text-center"><Chip persen={s.tp[t.kunci]?.persen} /></td>)}
-                    </tr>))}</tbody>
-                </table>
-              </div>
-            </>)}
-          </div>
-        )}
-
-        {sub === "siswa" && (
-          <div className="space-y-4">
-            {rekap.siswa.length === 0 ? <p className="text-sm text-slate-500">Belum ada data siswa.</p> : (<>
-              <div className="bg-white p-4" style={{ border: "1px solid #e2e8f0" }}>
-                <Sel label="Siswa" value={siswaTerpilih?.nama || ""} onChange={nm => setSiswaPilih(rekap.siswa.find(s => s.nama === nm)?.nisn || "")} opts={rekap.siswa.map(s => s.nama)} />
-              </div>
-              {siswaTerpilih && (<div className="md:hidden space-y-2" aria-label="Capaian siswa per TP (ponsel)">
-                {rekap.tpList.filter(t => siswaTerpilih.tp[t.kunci]).map(t => { const c = siswaTerpilih.tp[t.kunci]; return (
-                  <div key={t.kunci} className="bg-white p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #003082" }}>
-                    <div className="flex items-center justify-between gap-2"><span className="font-black">{t.kode}</span><Chip persen={c.persen} /></div>
-                    {t.deskripsi && <p className="text-xs text-slate-600 mt-1">{t.deskripsi}</p>}
-                    <p className="text-xs text-slate-500 mt-1">Poin {c.dapat} / {c.max}{c.pending > 0 && <span style={{ color: "#b45309" }}> ⏳{c.pending} belum dikoreksi</span>} · {c.persen === null ? "Menunggu koreksi" : getKriteria(c.persen, data.kktp)}</p>
-                  </div>); })}
-              </div>)}
-              {siswaTerpilih && (<div className="hidden md:block bg-white p-4 space-y-3" style={{ border: "1px solid #e2e8f0" }}>
-                <table className="w-full text-sm" aria-label="Capaian siswa per TP">
-                  <thead><tr style={{ background: "#f1f5f9" }}>{["TP", "Deskripsi", "Poin", "Capaian", "Kategori"].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase">{h}</th>)}</tr></thead>
-                  <tbody>{rekap.tpList.filter(t => siswaTerpilih.tp[t.kunci]).map(t => { const c = siswaTerpilih.tp[t.kunci]; return (
-                    <tr key={t.kunci} style={{ borderTop: "1px solid #f1f5f9" }}>
-                      <td className="px-3 py-2 font-black whitespace-nowrap">{t.kode}</td>
-                      <td className="px-3 py-2 text-slate-600">{t.deskripsi}</td>
-                      <td className="px-3 py-2 whitespace-nowrap">{c.dapat} / {c.max}{c.pending > 0 && <span style={{ color: "#b45309" }}> ⏳{c.pending}</span>}</td>
-                      <td className="px-3 py-2"><Chip persen={c.persen} /></td>
-                      <td className="px-3 py-2 text-xs">{c.persen === null ? "Menunggu koreksi" : getKriteria(c.persen, data.kktp)}</td>
+                      <td className="px-3 py-1.5 text-xs">{tt.tinggi.length ? TPX.teksTP(tt.tinggi) : "–"}</td>
+                      <td className="px-3 py-1.5 text-xs">{tt.rendah.length ? TPX.teksTP(tt.rendah) : "–"}</td>
+                      <td className="px-3 py-1.5 text-center font-black whitespace-nowrap">{r?.nilaiRapor ?? "–"}{r && !r.lengkap && "*"}</td>
+                      {lihatDeskripsi && <td className="px-3 py-1.5 text-xs">{deskripsiSiswa(s) || "–"}</td>}
                     </tr>); })}</tbody>
                 </table>
-              </div>)}
+              </div>
             </>)}
           </div>
         )}
 
-        {sub === "rapor" && (
-          <div className="space-y-4">
-            <div className="bg-white p-4 space-y-3" style={{ border: "1px solid #e2e8f0", borderTop: "3px solid #d97706" }}>
-              <p className="text-xs font-bold uppercase tracking-wide" style={{ color: "#b45309" }}>Rumus nilai rapor</p>
-              <div className="flex items-end gap-3 flex-wrap">
-                <label className="text-xs font-bold text-slate-600">Rata-rata Sumatif (%)
-                  <input type="number" min={0} max={100} value={persenSumatif} onChange={e => setPersenSumatif(Math.min(100, Math.max(0, Number(e.target.value) || 0)))} className={inp + " mt-1 !w-28"} aria-label="Persen sumatif" />
-                </label>
-                <label className="text-xs font-bold text-slate-600">SAS (%)
-                  <input type="number" value={100 - persenSumatif} readOnly className={inp + " mt-1 !w-28 bg-slate-100"} aria-label="Persen SAS" />
-                </label>
-                <button onClick={simpanRapor} disabled={savingRapor} className={btn("green")}>{savingRapor ? "Menyimpan..." : "💾 Simpan"}</button>
-              </div>
-              <div>
-                <p className="text-xs text-slate-500 mb-1">Centang asesmen yang termasuk <strong>Sumatif Akhir Semester (SAS)</strong>; selain itu dihitung sebagai sumatif biasa:</p>
-                <div className="flex gap-3 flex-wrap">{data.daftarAsesmen.map(a => (
-                  <label key={a} className="text-sm flex items-center gap-1"><input type="checkbox" checked={!!sasPilih[a]} onChange={e => setSasPilih(p => ({ ...p, [a]: e.target.checked }))} />{a}</label>
-                ))}</div>
-              </div>
-              <p className="text-xs text-slate-500">Nilai rapor = rata-rata sumatif × {persenSumatif}% + SAS × {100 - persenSumatif}%. Bila salah satu komponen belum ada, nilai memakai komponen yang ada dan diberi tanda *.</p>
-            </div>
-            <div className="flex sm:justify-end">
-              <button onClick={() => setLihatDeskripsi(v => !v)} className={btn("slate") + " w-full sm:w-auto"} aria-pressed={lihatDeskripsi}>{lihatDeskripsi ? "🙈 Sembunyikan Deskripsi Capaian" : "👁 Tampilkan Deskripsi Capaian"}</button>
-            </div>
-            <div className="md:hidden space-y-2" aria-label="Rapor semester (ponsel)">
-              {rapor.map(r => { const sw = rekap.siswa.find(x => x.nisn === r.nisn); const tt = sw ? TPX.tpTertinggiTerendah(rekap.tpList, sw.tp) : { tinggi: [], rendah: [] }; return (
+        {sub === "nilai" && (
+          <div className="space-y-3">
+            <div className="md:hidden space-y-2" aria-label="Nilai semester (ponsel)">
+              {rapor.map(r => (
                 <div key={r.nisn} className="bg-white p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #d97706" }}>
                   <div className="flex items-start justify-between gap-2">
-                    <span className="font-bold text-sm">{r.nama}</span>
+                    <div><p className="font-bold text-sm">{r.nama}</p><p className="text-xs text-slate-400">{r.nisn}</p></div>
                     <span className="text-right flex-shrink-0">
                       <span className="text-xl font-black">{r.nilaiRapor ?? "–"}{!r.lengkap && "*"}</span>
                       {r.nilaiRapor !== null && <span className="block text-xs px-1.5 py-0.5 font-bold" style={getKriteriaStyle(r.nilaiRapor, data.kktp)}>{getKriteria(r.nilaiRapor, data.kktp)}</span>}
                     </span>
                   </div>
-                  <p className="text-xs text-slate-500 mt-1">Rata-rata sumatif: <strong>{r.rataSumatif ?? "–"}</strong> · SAS: <strong>{r.nilaiSAS ?? "–"}</strong></p>
-                  <p className="text-xs mt-2"><span className="font-bold" style={{ color: "#15803d" }}>TP Tinggi:</span> {tt.tinggi.length ? TPX.teksTP(tt.tinggi) : "–"}</p>
-                  <p className="text-xs mt-1"><span className="font-bold" style={{ color: "#CC0000" }}>TP Rendah:</span> {tt.rendah.length ? TPX.teksTP(tt.rendah) : "–"}</p>
-                  {lihatDeskripsi && <p className="text-xs mt-2 p-2 bg-slate-50" style={{ borderLeft: "3px solid #003082" }}>{sw ? (deskripsiSiswa(sw) || "–") : "–"}</p>}
-                </div>); })}
+                  <div className="flex flex-wrap gap-2 mt-2 text-xs">
+                    {namaSumatif.map(a => <span key={a} className="px-2 py-1 bg-slate-100" title={a}>{TPX.labelSumatif(a)}: <strong>{r.sumatif.find(x => x.asesmen === a)?.nilai ?? "–"}</strong></span>)}
+                    <span className="px-2 py-1" style={{ background: "#fffbeb" }}>SAS: <strong>{r.nilaiSAS ?? "–"}</strong></span>
+                  </div>
+                </div>))}
             </div>
             <div className="hidden md:block bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
-              <table className="w-full text-sm" aria-label="Rapor semester">
-                <thead><tr style={{ background: "#003082", color: "#fff" }}>{["Nama", "Rata-rata Sumatif", "SAS", "Nilai Rapor", "Kategori", "TP Tinggi", "TP Rendah", ...(lihatDeskripsi ? ["Deskripsi Capaian"] : [])].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase tracking-wide">{h}</th>)}</tr></thead>
-                <tbody>{rapor.map(r => { const sw = rekap.siswa.find(x => x.nisn === r.nisn); const tt = sw ? TPX.tpTertinggiTerendah(rekap.tpList, sw.tp) : { tinggi: [], rendah: [] }; return (
+              <table className="w-full text-sm" aria-label="Nilai semester">
+                <thead><tr style={{ background: "#003082", color: "#fff" }}>
+                  <th className="text-left px-3 py-2 text-xs uppercase">Nama</th><th className="text-left px-3 py-2 text-xs uppercase">NISN</th>
+                  {namaSumatif.map(a => <th key={a} className="px-3 py-2 text-xs uppercase" title={a}>{TPX.labelSumatif(a)}</th>)}
+                  <th className="px-3 py-2 text-xs uppercase">SAS</th><th className="px-3 py-2 text-xs uppercase">Nilai Akhir</th><th className="text-left px-3 py-2 text-xs uppercase">Kategori</th>
+                </tr></thead>
+                <tbody>{rapor.map(r => (
                   <tr key={r.nisn} style={{ borderTop: "1px solid #f1f5f9" }}>
                     <td className="px-3 py-2">{r.nama}</td>
-                    <td className="px-3 py-2">{r.rataSumatif ?? "–"}</td>
-                    <td className="px-3 py-2">{r.nilaiSAS ?? "–"}</td>
-                    <td className="px-3 py-2 font-black">{r.nilaiRapor ?? "–"}{!r.lengkap && "*"}</td>
+                    <td className="px-3 py-2 text-xs text-slate-500">{r.nisn}</td>
+                    {namaSumatif.map(a => <td key={a} className="px-3 py-2 text-center">{r.sumatif.find(x => x.asesmen === a)?.nilai ?? "–"}</td>)}
+                    <td className="px-3 py-2 text-center">{r.nilaiSAS ?? "–"}</td>
+                    <td className="px-3 py-2 text-center font-black">{r.nilaiRapor ?? "–"}{!r.lengkap && "*"}</td>
                     <td className="px-3 py-2 text-xs">{r.nilaiRapor === null ? "–" : <span className="px-1.5 py-0.5 font-bold" style={getKriteriaStyle(r.nilaiRapor, data.kktp)}>{getKriteria(r.nilaiRapor, data.kktp)}</span>}</td>
-                    <td className="px-3 py-2 text-xs" style={{ minWidth: 160 }}>{tt.tinggi.length ? TPX.teksTP(tt.tinggi) : "–"}</td>
-                    <td className="px-3 py-2 text-xs" style={{ minWidth: 160 }}>{tt.rendah.length ? TPX.teksTP(tt.rendah) : "–"}</td>
-                    {lihatDeskripsi && <td className="px-3 py-2 text-xs" style={{ minWidth: 280 }}>{sw ? (deskripsiSiswa(sw) || "–") : "–"}</td>}
-                  </tr>); })}</tbody>
+                  </tr>))}</tbody>
               </table>
             </div>
           </div>
         )}
+
+        {sub === "stat" && (
+          <div className="space-y-4">
+            <div className="bg-white p-4 space-y-1 text-sm" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #003082" }}>
+              <p className="text-xs font-bold uppercase tracking-wide text-slate-500">Nilai Akhir Semester {labelSem}</p>
+              {nilaiAkhirList.length === 0 ? <p>Belum ada nilai akhir.</p> : (<>
+                <p>Jumlah siswa: <strong>{nilaiAkhirList.length}</strong> · Rata-rata kelas: <strong>{Math.round(nilaiAkhirList.reduce((a, b) => a + b, 0) / nilaiAkhirList.length)}</strong> · Tertinggi: <strong>{Math.max(...nilaiAkhirList)}</strong> · Terendah: <strong>{Math.min(...nilaiAkhirList)}</strong></p>
+                <p className="text-xs text-slate-600">Sebaran: {teksSebaran(sebaranAkhir)}</p>
+              </>)}
+            </div>
+            {belumAdaTP ? <div className="p-4 text-sm bg-white" style={{ border: "1px solid #e2e8f0" }}>Belum ada soal ber-TP pada semester ini, jadi statistik per TP belum tersedia.</div> : (<>
+              <div className="md:hidden space-y-2" aria-label="Statistik TP (ponsel)">
+                {rekap.tpList.map(t => { const r = rekap.ringkas[t.kunci]; return (
+                  <div key={t.kunci} className="bg-white p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #003082" }}>
+                    <div className="flex items-center justify-between gap-2"><span className="font-black">{t.kode}</span><span className="text-xs text-slate-500">{t.jumlahSoal} soal{t.jumlahSoal > 0 && t.jumlahSoal < 3 && <span style={{ color: "#b45309" }}> ⚠</span>}</span></div>
+                    <p className="text-xs text-slate-600 mt-1">{t.deskripsi || <span className="text-slate-300">(belum ada deskripsi)</span>}</p>
+                    <p className="text-sm mt-2">Rata-rata kelas: <strong>{r.rata ?? "–"}</strong></p>
+                    <p className="text-sm">Tercapai: <strong>{r.persenTercapai === null ? "–" : `${r.tercapai}/${r.jumlahSiswa} siswa (${r.persenTercapai}%)`}</strong></p>
+                    <p className="text-xs text-slate-600 mt-1">Sebaran → {teksSebaran(r.sebaran)}</p>
+                  </div>); })}
+              </div>
+              <div className="hidden md:block bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
+                <table className="w-full text-sm" aria-label="Statistik TP">
+                  <thead><tr style={{ background: "#003082", color: "#fff" }}>{["TP", "Deskripsi", "Soal", "Rata-rata Kelas", "Siswa Tercapai", "Persen Tercapai", "Sebaran"].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase tracking-wide">{h}</th>)}</tr></thead>
+                  <tbody>{rekap.tpList.map(t => { const r = rekap.ringkas[t.kunci]; return (
+                    <tr key={t.kunci} style={{ borderTop: "1px solid #f1f5f9" }}>
+                      <td className="px-3 py-2 font-black whitespace-nowrap">{t.kode}</td>
+                      <td className="px-3 py-2 text-slate-600">{t.deskripsi || <span className="text-slate-300">(belum ada deskripsi)</span>}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{t.jumlahSoal}{t.jumlahSoal > 0 && t.jumlahSoal < 3 && <span title="Kurang dari 3 soal: capaian kurang dapat diandalkan" style={{ color: "#b45309" }}> ⚠</span>}</td>
+                      <td className="px-3 py-2 font-bold">{r.rata ?? "–"}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{r.persenTercapai === null ? "–" : `${r.tercapai} dari ${r.jumlahSiswa}`}</td>
+                      <td className="px-3 py-2 font-bold">{r.persenTercapai === null ? "–" : r.persenTercapai + "%"}</td>
+                      <td className="px-3 py-2 text-xs">{teksSebaran(r.sebaran)}</td>
+                    </tr>); })}</tbody>
+                </table>
+              </div>
+            </>)}
+          </div>
+        )}
       </>)}
+
+      {siswaDetail && data && rekap && (
+        <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4" style={{ background: "rgba(0,0,0,0.5)" }} onClick={e => { if (e.target === e.currentTarget) setDetailNisn(null); }} role="dialog" aria-label={"Detail capaian " + siswaDetail.nama}>
+          <div className="bg-white w-full sm:max-w-3xl overflow-y-auto" style={{ maxHeight: "90vh", border: "2px solid #003082" }}>
+            <div className="flex items-start justify-between gap-3 p-4" style={{ background: "#003082", color: "#fff" }}>
+              <div>
+                <p className="font-black text-base">{siswaDetail.nama}</p>
+                <p className="text-xs opacity-80">NISN {siswaDetail.nisn} · {mapel} · Semester {labelSem}</p>
+                <p className="text-xs mt-1">Nilai akhir: <strong>{nilaiAkhirDari(siswaDetail.nisn) ?? "–"}</strong>{nilaiAkhirDari(siswaDetail.nisn) !== null && ` (${getKriteria(nilaiAkhirDari(siswaDetail.nisn), data.kktp)})`}</p>
+              </div>
+              <button onClick={() => setDetailNisn(null)} className="text-2xl leading-none px-2" aria-label="Tutup detail">×</button>
+            </div>
+            <div className="p-4 space-y-3">
+              <div className="md:hidden space-y-2">
+                {rekap.tpList.filter(t => siswaDetail.tp[t.kunci]).map(t => { const c = siswaDetail.tp[t.kunci]; return (
+                  <div key={t.kunci} className="p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #003082" }}>
+                    <div className="flex items-center justify-between gap-2"><span className="font-black">{t.kode}</span><Chip persen={c.persen} /></div>
+                    {t.deskripsi && <p className="text-xs text-slate-600 mt-1">{t.deskripsi}</p>}
+                    <p className="text-xs text-slate-500 mt-1">Poin {c.dapat} / {c.max}{c.pending > 0 && <span style={{ color: "#b45309" }}> ⏳{c.pending} belum dikoreksi</span>} · {c.persen === null ? "Menunggu koreksi" : getKriteria(c.persen, data.kktp)}</p>
+                  </div>); })}
+              </div>
+              <table className="hidden md:table w-full text-sm" aria-label="Capaian siswa per TP">
+                <thead><tr style={{ background: "#f1f5f9" }}>{["TP", "Deskripsi", "Poin", "Capaian", "Kategori"].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase">{h}</th>)}</tr></thead>
+                <tbody>{rekap.tpList.filter(t => siswaDetail.tp[t.kunci]).map(t => { const c = siswaDetail.tp[t.kunci]; return (
+                  <tr key={t.kunci} style={{ borderTop: "1px solid #f1f5f9" }}>
+                    <td className="px-3 py-2 font-black whitespace-nowrap">{t.kode}</td>
+                    <td className="px-3 py-2 text-slate-600">{t.deskripsi}</td>
+                    <td className="px-3 py-2 whitespace-nowrap">{c.dapat} / {c.max}{c.pending > 0 && <span style={{ color: "#b45309" }}> ⏳{c.pending}</span>}</td>
+                    <td className="px-3 py-2"><Chip persen={c.persen} /></td>
+                    <td className="px-3 py-2 text-xs">{c.persen === null ? "Menunggu koreksi" : getKriteria(c.persen, data.kktp)}</td>
+                  </tr>); })}</tbody>
+              </table>
+              <div className="p-3 text-sm" style={{ background: "#f8fafc", borderLeft: "4px solid #003082" }}>
+                <p className="text-xs font-bold uppercase tracking-wide text-slate-500 mb-1">Draf deskripsi capaian</p>
+                {deskripsiSiswa(siswaDetail) || "–"}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -5308,7 +5385,7 @@ function GuruPanel({ addToast, onLogout, settings, onSaveSettings, mapelList, se
     { id:"dashboard", icon:"🏠", label:"Dashboard" }, { id:"siswa", icon:"👤", label:"Data Siswa" },
     { id:"mapel", icon:"📚", label:"Manajemen Mapel" }, { id:"soal", icon:"✏️", label:"Input Soal" },
     { id:"viewsoal", icon:"👁", label:"Lihat Soal" },
-    { id:"rekap", icon:"📊", label:"Rekap Hasil" }, { id:"rekaptp", icon:"🎯", label:"Rekap TP & Rapor" }, { id:"pengaturan", icon:"⚙️", label:"Pengaturan Ujian" },
+    { id:"rekap", icon:"📊", label:"Rekap Hasil" }, { id:"rekaptp", icon:"🎯", label:"Rekap Nilai TP" }, { id:"pengaturan", icon:"⚙️", label:"Pengaturan Ujian" },
   ];
   const ns = kelasAktif?.namespace ?? "";
   useEffect(() => { muatKKTPSemua(ns); }, [ns]);

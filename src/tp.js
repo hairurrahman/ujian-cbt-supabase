@@ -116,7 +116,8 @@ export function bangunRekapTP({ hasilList, soalPerAsesmen, tpMaster = [], skorFn
   }).sort((a, b) => a.nama.localeCompare(b.nama, "id", { sensitivity: "base" }));
 
   // urutan TP: master dulu (urutan master), lalu kode lain yang ditemukan di soal/hasil
-  const semua = new Set([...deskr.keys(), ...Object.keys(jumlahSoal)]);
+  // hanya TP yang benar-benar muncul pada soal/hasil paket yang dipilih (bukan seluruh master)
+  const semua = new Set(Object.keys(jumlahSoal));
   siswa.forEach(s => Object.keys(s.tp).forEach(k => semua.add(k)));
   const urutMaster = tpMaster.map(t => kunciTP(t.kode));
   const sisa = [...semua].filter(k => !urutMaster.includes(k)).sort((a, b) => a.localeCompare(b, "id", { numeric: true }));
@@ -196,3 +197,17 @@ export function tpTertinggiTerendah(tpList, tpSiswa) {
   };
 }
 export const teksTP = (daftar) => daftar.map(t => t.deskripsi ? `${t.kode} (${t.deskripsi})` : t.kode).join("; ");
+
+// Label kolom sumatif: "Sumatif 4" → "S4"; nama lain disingkat
+export function labelSumatif(nama) {
+  const n = String(nama || "").trim();
+  const m = n.match(/^(?:sumatif|sum|s)\s*[-.]?\s*(\d+)$/i) || n.match(/sumatif\s*(?:bab\s*)?(\d+)/i);
+  if (m) return "S" + m[1];
+  return n.length > 10 ? n.slice(0, 9) + "…" : n;
+}
+// Tebakan awal semester dari nama asesmen
+export function tebakSemester(nama) {
+  if (/ganjil/i.test(nama)) return "ganjil";
+  if (/genap/i.test(nama)) return "genap";
+  return "";
+}

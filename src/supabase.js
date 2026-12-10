@@ -85,8 +85,11 @@ const DEFAULT_MAPEL = [
 const DEFAULT_ASESMEN = [
   "Sumatif 1","Sumatif 2","Sumatif 3","Sumatif 4",
   "Sumatif 5","Sumatif 6","Sumatif 7","Sumatif 8",
-  "Asesmen Akhir Semester"
 ];
+// Nama asesmen bebas: spasi berlebih dirapikan, selebihnya terserah guru
+const normAsesmen = (a) => String(a ?? "").replace(/\s+/g, " ").trim();
+// Token: huruf besar, spasi di awal/akhir dibuang, simbol bebas
+const normToken = (t) => String(t ?? "").trim().toUpperCase();
 
 // ================================================================
 // PENGATURAN
@@ -148,10 +151,22 @@ export async function getAllMapel(ns = "") {
     return { status:"success", data:[...DEFAULT_MAPEL, ...(doc?.kustom || [])] };
   } catch(e) { return { status:"success", data:[...DEFAULT_MAPEL] }; }
 }
+// Daftar asesmen = Sumatif 1–8 + semua nama yang pernah dipakai di soal / token / hasil kelas ini
+// (+ nama kustom lama yang tercatat di config). Tidak ada daftar tetap yang harus dikelola guru.
 export async function getAllAsesmen(ns = "") {
   try {
-    const doc = await cfgGet(ns, "asesmen");
-    return { status:"success", data:[...DEFAULT_ASESMEN, ...(doc?.kustom || [])] };
+    const [s, t, h, cfg] = await Promise.all([
+      sbList("soal", { ns }, "asesmen"),
+      sbList("token", { ns }, "asesmen"),
+      sbList("hasil", { ns }, "asesmen"),
+      cfgGet(ns, "asesmen"),
+    ]);
+    const set = new Set(DEFAULT_ASESMEN);
+    for (const r of [...s, ...t, ...h]) { const a = normAsesmen(r.asesmen); if (a) set.add(a); }
+    for (const a of (cfg?.kustom || [])) { const n = normAsesmen(a); if (n) set.add(n); }
+    const rank = (a) => (/^sumatif \d+$/i.test(a) ? 0 : 1);
+    const list = [...set].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b, "id", { numeric: true }));
+    return { status:"success", data: list };
   } catch(e) { return { status:"success", data:[...DEFAULT_ASESMEN] }; }
 }
 export async function tambahMapelKustom({ nama }, ns = "") {
@@ -217,6 +232,67 @@ export async function simpanKKM({ kkm }, ns = "") {
 }
 
 // ================================================================
+// TP (Tujuan Pembelajaran), KKTP per mapel, pengaturan rapor
+// Disimpan di tabel config (tanpa tabel baru): key "tp", "kktp_mapel", "rapor"
+// ================================================================
+const bersihDoc = (d) => { const o = { ...(d || {}) }; delete o.id; return o; };
+
+export async function getSemuaTP(ns = "") {
+  try { return { status:"success", data: bersihDoc(await cfgGet(ns, "tp")) }; }
+  catch(e) { return { status:"error", message:e.message, data:{} }; }
+}
+export async function simpanDaftarTP(mapel, daftar, ns = "") {
+  try {
+    if (!mapel) return { status:"error", message:"Mapel belum dipilih." };
+    const doc = bersihDoc(await cfgGet(ns, "tp"));
+    const seen = new Set();
+    const bersih = [];
+    for (const t of daftar || []) {
+      const kode = String(t.kode || "").trim().replace(/\s+/g, " ");
+      if (!kode) continue;
+      const k = kode.toUpperCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      bersih.push({ kode, deskripsi: String(t.deskripsi || "").trim() });
+    }
+    doc[mapel] = bersih;
+    await cfgSet(ns, "tp", doc);
+    return { status:"success", jumlah: bersih.length };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+
+export async function getKKTPMapel(ns = "") {
+  try { return { status:"success", data: bersihDoc(await cfgGet(ns, "kktp_mapel")) }; }
+  catch(e) { return { status:"error", message:e.message, data:{} }; }
+}
+// interval = {pb,bk,ck}; null → hapus (kembali ke KKTP umum)
+export async function simpanKKTPMapel(mapel, interval, ns = "") {
+  try {
+    const doc = bersihDoc(await cfgGet(ns, "kktp_mapel"));
+    if (!interval) delete doc[mapel];
+    else doc[mapel] = { pb: Number(interval.pb), bk: Number(interval.bk), ck: Number(interval.ck) };
+    await cfgSet(ns, "kktp_mapel", doc);
+    return { status:"success" };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+
+export const RAPOR_DEFAULT = { persenSumatif: 70, persenSAS: 30, sasAsesmen: null };
+export async function getPengaturanRapor(ns = "") {
+  try {
+    const d = bersihDoc(await cfgGet(ns, "rapor"));
+    return { status:"success", data: { ...RAPOR_DEFAULT, ...d } };
+  } catch(e) { return { status:"error", message:e.message, data:{ ...RAPOR_DEFAULT } }; }
+}
+export async function simpanPengaturanRapor(p, ns = "") {
+  try {
+    const ps = Number(p.persenSumatif), pa = Number(p.persenSAS);
+    if (!(ps >= 0) || !(pa >= 0) || ps + pa !== 100) return { status:"error", message:"Persentase Sumatif + SAS harus 100." };
+    await cfgSet(ns, "rapor", { persenSumatif: ps, persenSAS: pa, sasAsesmen: Array.isArray(p.sasAsesmen) ? p.sasAsesmen : null });
+    return { status:"success" };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+
+// ================================================================
 // SISWA
 // ================================================================
 export async function getSiswa(ns = "") {
@@ -275,10 +351,31 @@ export async function getDaftarToken(ns = "") {
     return { status:"success", data: rows.map(d => ({ mapel:d.mapel||"", asesmen:d.asesmen||"", token:d.token||"", aktif:d.aktif||"FALSE" })) };
   } catch(e) { return { status:"error", message:e.message }; }
 }
+// Token tidak boleh sama dengan token paket lain di kelas yang sama (login siswa hanya memakai token)
+async function tokenDipakaiPaketLain(ns, token, mapel, asesmen) {
+  const rows = await sbList("token", { ns, token }, "mapel,asesmen");
+  return rows.find(r => !(r.mapel === mapel && r.asesmen === asesmen)) || null;
+}
 export async function simpanToken({ mapel, asesmen, token }, ns = "") {
   try {
-    await sbUpsert("token", { ns, mapel, asesmen, token: String(token).toUpperCase(), aktif:"TRUE" }, "ns,mapel,asesmen");
+    const t = normToken(token);
+    const a = normAsesmen(asesmen);
+    if (!t) return { status:"error", message:"Token tidak boleh kosong." };
+    if (!a) return { status:"error", message:"Nama asesmen tidak boleh kosong." };
+    const dup = await tokenDipakaiPaketLain(ns, t, mapel, a);
+    if (dup) return { status:"error", message:`Token "${t}" sudah dipakai ${dup.mapel} - ${dup.asesmen}. Gunakan token lain.` };
+    await sbUpsert("token", { ns, mapel, asesmen: a, token: t, aktif:"TRUE" }, "ns,mapel,asesmen");
     return { status:"success", message:"Token disimpan" };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+// Login siswa: cari paket (mapel + asesmen) dari token saja
+export async function cariToken({ token }, ns = "") {
+  try {
+    const t = normToken(token);
+    if (!t) return { status:"error", message:"Token harus diisi." };
+    const rows = await sbList("token", { ns, token: t }, "mapel,asesmen,aktif");
+    if (rows.length === 0) return { status:"error", message:"Token tidak ditemukan." };
+    return { status:"success", data: rows.map(r => ({ mapel: r.mapel, asesmen: r.asesmen, aktif: r.aktif || "FALSE" })) };
   } catch(e) { return { status:"error", message:e.message }; }
 }
 export async function updateTokenStatus({ mapel, asesmen, token, status }, ns = "") {
@@ -299,9 +396,13 @@ export async function editToken({ mapel, asesmen, tokenLama, tokenBaru }, ns = "
   try {
     const doc = await sbOne("token", { ns, mapel, asesmen });
     if (!doc) return { status:"error", message:"Token tidak ditemukan." };
-    if (String(doc.token || "").toUpperCase() !== String(tokenLama).toUpperCase())
+    if (String(doc.token || "").toUpperCase() !== normToken(tokenLama))
       return { status:"error", message:"Token lama tidak sesuai." };
-    await rest("PATCH", "token", { params: eq({ ns, mapel, asesmen }), body: { token: String(tokenBaru).toUpperCase() }, prefer: "return=minimal" });
+    const baru = normToken(tokenBaru);
+    if (!baru) return { status:"error", message:"Token tidak boleh kosong." };
+    const dup = await tokenDipakaiPaketLain(ns, baru, mapel, asesmen);
+    if (dup) return { status:"error", message:`Token "${baru}" sudah dipakai ${dup.mapel} - ${dup.asesmen}. Gunakan token lain.` };
+    await rest("PATCH", "token", { params: eq({ ns, mapel, asesmen }), body: { token: baru }, prefer: "return=minimal" });
     return { status:"success", message:"Token berhasil diubah." };
   } catch(e) { return { status:"error", message:e.message }; }
 }
@@ -314,7 +415,7 @@ const soalDariRow = (r) => ({
   opsi: r.opsi || "[]", jawabanBenar: r.jawaban_benar || "[]", point: Number(r.point) || 0,
   jawabanReferensi: r.jawaban_referensi || "", mapel: r.mapel, asesmen: r.asesmen,
   pilihan: r.pilihan || "[]", stimulus: r.stimulus || "", stimulusJudul: r.stimulus_judul || "",
-  stimulusId: r.stimulus_id || "",
+  stimulusId: r.stimulus_id || "", tp: r.tp || "",
 });
 const soalKeRow = (ns, p, id) => ({
   ns, mapel: p.mapel, asesmen: p.asesmen, id,
@@ -322,6 +423,7 @@ const soalKeRow = (ns, p, id) => ({
   opsi: p.opsi || "[]", jawaban_benar: p.jawabanBenar || "[]", point: Number(p.point) || 0,
   jawaban_referensi: p.jawabanReferensi || "", pilihan: p.pilihan || "[]",
   stimulus: p.stimulus || "", stimulus_judul: p.stimulusJudul || "", stimulus_id: p.stimulusId || "",
+  tp: String(p.tp || "").trim(),
 });
 
 export async function getSoal({ mapel, asesmen, token }, ns = "") {
@@ -365,7 +467,7 @@ export async function getSoalGuru({ mapel, asesmen }, ns = "") {
 export async function tambahSoal(p, ns = "") {
   try {
     const id = genId();
-    await sbUpsert("soal", soalKeRow(ns, p, id), "ns,mapel,asesmen,id");
+    await sbUpsert("soal", soalKeRow(ns, { ...p, asesmen: normAsesmen(p.asesmen) }, id), "ns,mapel,asesmen,id");
     return { status:"success", message:"Soal berhasil disimpan", id };
   } catch(e) { return { status:"error", message:e.message }; }
 }
@@ -466,6 +568,65 @@ export async function simpanKoreksiLengkap({ nisn, mapel, asesmen, waktu, skorEs
     if (Object.keys(patch).length === 0) return { status:"success", message:"Tidak ada perubahan" };
     await mergeHasil(ns, hasilDocId(nisn, mapel, asesmen, waktu), patch);
     return { status:"success", message:"Koreksi berhasil disimpan" };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+
+// ================================================================
+// SESI UJIAN TERKUNCI — per kelas (ns)
+// Hanya status kunci + log pelanggaran yang disimpan di server (kecil).
+// Jawaban siswa TETAP di localStorage perangkat siswa.
+// status: "terkunci" | "disetujui" | "ditolak" | "dilanjutkan"
+// ================================================================
+function sesiDocId(nisn, mapel, asesmen) {
+  const safe = (s) => String(s).replace(/[^a-zA-Z0-9]/g, "_");
+  return `${safe(String(nisn).trim())}_${safe(mapel)}_${safe(asesmen)}`.substring(0, 200);
+}
+const sesiDariRow = (r) => ({
+  id: r.id, nisn: r.nisn || "", nama: r.nama || "", noAbsen: r.no_absen || "",
+  mapel: r.mapel || "", asesmen: r.asesmen || "", status: r.status || "",
+  jenis: r.jenis || "", lamaDetik: Number(r.lama_detik) || 0,
+  soalKe: Number(r.soal_ke) || 0, totalSoal: Number(r.total_soal) || 0,
+  log: r.log || "[]", dikunciPada: r.dikunci_pada || "", diputuskanPada: r.diputuskan_pada || "",
+});
+export async function kunciSesi({ nisn, nama, noAbsen, mapel, asesmen, jenis, lamaDetik, soalKe, totalSoal, log }, ns = "") {
+  try {
+    await sbUpsert("sesi", {
+      ns, id: sesiDocId(nisn, mapel, asesmen),
+      nisn: String(nisn).trim(), nama: nama || "", no_absen: String(noAbsen || ""),
+      mapel, asesmen, status: "terkunci",
+      jenis: jenis || "", lama_detik: Number(lamaDetik) || 0,
+      soal_ke: Number(soalKe) || 0, total_soal: Number(totalSoal) || 0,
+      log: JSON.stringify(log || []),
+      dikunci_pada: new Date().toLocaleString("id-ID"), diputuskan_pada: "",
+    }, "ns,id");
+    return { status:"success" };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+export async function getSesi({ nisn, mapel, asesmen }, ns = "") {
+  try {
+    const row = await sbOne("sesi", { ns, id: sesiDocId(nisn, mapel, asesmen) });
+    return { status:"success", data: row ? sesiDariRow(row) : null };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+export async function getDaftarSesi(ns = "") {
+  try {
+    const rows = await sbList("sesi", { ns });
+    return { status:"success", data: rows.map(sesiDariRow) };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+export async function putuskanSesi({ nisn, mapel, asesmen, status }, ns = "") {
+  try {
+    const id = sesiDocId(nisn, mapel, asesmen);
+    const row = await sbOne("sesi", { ns, id }, "id");
+    if (!row) return { status:"error", message:"Data sesi tidak ditemukan." };
+    await rest("PATCH", "sesi", { params: eq({ ns, id }), body: { status, diputuskan_pada: new Date().toLocaleString("id-ID") }, prefer: "return=minimal" });
+    return { status:"success" };
+  } catch(e) { return { status:"error", message:e.message }; }
+}
+export async function hapusSesi({ nisn, mapel, asesmen }, ns = "") {
+  try {
+    await sbDelete("sesi", { ns, id: sesiDocId(nisn, mapel, asesmen) });
+    return { status:"success" };
   } catch(e) { return { status:"error", message:e.message }; }
 }
 

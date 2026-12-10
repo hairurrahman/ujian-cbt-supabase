@@ -105,7 +105,7 @@ async function pindahKelas(ns) {
 
   // token
   const token = await fsList(col(ns, "token"));
-  await tulis("token", token.filter(d => d.mapel && d.asesmen).map(d => ({ ns, mapel: S(d.mapel), asesmen: S(d.asesmen), token: S(d.token), aktif: S(d.aktif) || "FALSE" })), "ns,mapel,asesmen");
+  await tulis("token", token.filter(d => d.mapel && d.asesmen).map(d => ({ ns, mapel: S(d.mapel), asesmen: S(d.asesmen), token: S(d.token).toUpperCase(), aktif: S(d.aktif) || "FALSE" })), "ns,mapel,asesmen");
 
   // soal: satu koleksi per mapel × asesmen
   let nSoal = 0;

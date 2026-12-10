@@ -420,26 +420,31 @@ function LogoSekolah({ url, className = "" }) {
   return <img src={src} alt="Logo sekolah" className={className} referrerPolicy="no-referrer" onError={() => setErrCount(c => c + 1)} />;
 }
 
-// Helper kriteria nilai — interval bisa dikustom via KKTP
-// interval: { pb: batas_atas_perlu_bimbingan, bk: batas_atas_berkembang, ck: batas_atas_cakap }
-// Default: Perlu Bimbingan 0-40, Berkembang 41-65, Cakap 66-85, Mahir 86-100
-const DEFAULT_KKTP = { pb: 40, bk: 65, ck: 85 };
+// Helper kriteria nilai — interval bisa dikustom via KKTP (umum atau per mapel)
+// interval: { pb: batas_atas_Kurang, bk: batas_atas_Memadai, ck: batas_atas_Baik }
+// Default: Kurang 0-49, Memadai 50-74, Baik 75-85, Istimewa 86-100
+const DEFAULT_KKTP = { pb: 49, bk: 74, ck: 85 };
+const NAMA_KKTP = ["Kurang", "Memadai", "Baik", "Istimewa"];
 let _kktpGlobal = { ...DEFAULT_KKTP };
+let _kktpMapel = {};
 function setKKTPGlobal(interval) { _kktpGlobal = { ...interval }; }
+function setKKTPMapelSemua(map) { _kktpMapel = { ...(map || {}) }; }
+// KKTP yang berlaku untuk sebuah mapel (khusus bila ada, kalau tidak umum)
+function kktpUntuk(mapel) { return _kktpMapel[mapel] || _kktpGlobal; }
 
-function getKriteria(nilai, interval) {
-  const iv = interval || _kktpGlobal;
-  if (nilai > iv.ck) return "Mahir";
-  if (nilai > iv.bk) return "Cakap";
-  if (nilai > iv.pb) return "Berkembang";
-  return "Perlu Bimbingan";
+function getKriteria(nilai, interval, mapel) {
+  const iv = interval || (mapel ? kktpUntuk(mapel) : _kktpGlobal);
+  if (nilai > iv.ck) return "Istimewa";
+  if (nilai > iv.bk) return "Baik";
+  if (nilai > iv.pb) return "Memadai";
+  return "Kurang";
 }
 
-function getKriteriaStyle(nilai, interval) {
-  const k = getKriteria(nilai, interval);
-  if (k === "Mahir") return { background: "#f0fdf4", color: "#15803d", border: "1px solid #86efac" };
-  if (k === "Cakap") return { background: "#eff6ff", color: "#003082", border: "1px solid #93c5fd" };
-  if (k === "Berkembang") return { background: "#fff7ed", color: "#b45309", border: "1px solid #f59e0b" };
+function getKriteriaStyle(nilai, interval, mapel) {
+  const k = getKriteria(nilai, interval, mapel);
+  if (k === "Istimewa") return { background: "#f0fdf4", color: "#15803d", border: "1px solid #86efac" };
+  if (k === "Baik") return { background: "#eff6ff", color: "#003082", border: "1px solid #93c5fd" };
+  if (k === "Memadai") return { background: "#fff7ed", color: "#b45309", border: "1px solid #f59e0b" };
   return { background: "#fef2f2", color: "#CC0000", border: "1px solid #fca5a5" };
 }
 
@@ -488,7 +493,7 @@ async function unduhPDF({ siswa, hasilAkhir, soalList, jawabanSiswa, namaGuru, n
   });
   y += 4;
   checkY(32);
-  const predikat = hasilAkhir.adaIsian ? "Nilai Sementara (isian belum dikoreksi)" : getKriteria(hasilAkhir.nilai);
+  const predikat = hasilAkhir.adaIsian ? "Nilai Sementara (isian belum dikoreksi)" : getKriteria(hasilAkhir.nilai, undefined, siswa && siswa.mapel);
   const nilaiRGB = hasilAkhir.nilai >= 75 ? [22,163,74] : hasilAkhir.nilai >= 50 ? [217,119,6] : [220,38,38];
   doc.setDrawColor(...nilaiRGB); doc.setLineWidth(0.8);
   doc.roundedRect(margin, y, colW, 28, 3, 3, "D");
@@ -620,7 +625,7 @@ async function unduhPDFGabungan({ h, namaGuru, nipGuru, kotaTTD, namaSekolah, bo
     // bukan nilaiAkhir lama yang tersimpan saat koreksi.
     return Math.round(obj*(Number(bobotObj)/100) + esai*(Number(bobotEsai)/100));
   })();
-  const predikat = nilaiAkhir>=86?"Mahir":nilaiAkhir>=66?"Cakap":nilaiAkhir>=41?"Berkembang":"Perlu Bimbingan";
+  const predikat = getKriteria(nilaiAkhir, undefined, siswa && siswa.mapel);
   const nilaiRGB = nilaiAkhir>=75?[22,163,74]:nilaiAkhir>=50?[217,119,6]:[220,38,38];
   checkY(32);
   doc.setDrawColor(...nilaiRGB); doc.setLineWidth(0.8);
@@ -1012,9 +1017,21 @@ async function fetchAsesmenList(ns="") {
 async function fetchKKTP(ns="") {
   try {
     const d = await FS.getKKM(ns);
-    if (d.status === "success" && d.data && d.data.__kktp__) return d.data.__kktp__;
+    if (d.status === "success" && d.data && d.data.__kktp__) {
+      const k = d.data.__kktp__;
+      // nilai bawaan lama (40/65/85) dianggap belum pernah diatur → pakai default baru
+      if (!(Number(k.pb) === 40 && Number(k.bk) === 65 && Number(k.ck) === 85)) return { pb: Number(k.pb), bk: Number(k.bk), ck: Number(k.ck) };
+    }
   } catch {}
-  return { pb: 40, bk: 65, ck: 85 };
+  return { ...DEFAULT_KKTP };
+}
+// Muat KKTP umum + per mapel ke penyimpanan global (dipakai Rekap Hasil, PDF, Rekap TP)
+async function muatKKTPSemua(ns="") {
+  try {
+    const [u, m] = await Promise.all([fetchKKTP(ns), FS.getKKTPMapel(ns)]);
+    setKKTPGlobal(u); setKKTPMapelSemua(m.data || {});
+    return { umum: u, mapel: m.data || {} };
+  } catch { return { umum: _kktpGlobal, mapel: _kktpMapel }; }
 }
 async function simpanKKTP(interval, ns="") {
   const d = await FS.simpanKKM({ kkm: { __kktp__: interval } }, ns);
@@ -1318,31 +1335,128 @@ function TabSiswa({ scriptUrl, addToast, ns="" }) {
 // ============================================================
 // MANAJEMEN MAPEL & ASESMEN (dengan toggle switch token, edit token)
 // ============================================================
+// ── KKTP: satu menu, umum + khusus per mapel ─────────────────────
+function KartuKKTP({ mapelList, addToast, ns = "" }) {
+  const UMUM = "__umum__";
+  const [target, setTarget] = useState(UMUM);
+  const [umum, setUmum] = useState({ ...DEFAULT_KKTP });
+  const [peta, setPeta] = useState({});         // {mapel:{pb,bk,ck}}
+  const [nilai, setNilai] = useState({ ...DEFAULT_KKTP });
+  const [khusus, setKhusus] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const muat = async () => {
+    setLoading(true);
+    const d = await muatKKTPSemua(ns);
+    setUmum(d.umum); setPeta(d.mapel);
+    setLoading(false);
+    return d;
+  };
+  useEffect(() => { muat(); }, [ns]);
+  useEffect(() => {
+    if (target === UMUM) { setKhusus(false); setNilai({ ...umum }); }
+    else if (peta[target]) { setKhusus(true); setNilai({ ...peta[target] }); }
+    else { setKhusus(false); setNilai({ ...umum }); }
+  }, [target, umum, peta]);
+
+  const warna = ["#CC0000", "#d97706", "#003082", "#16a34a"];
+  const k = { pb: Number(nilai.pb), bk: Number(nilai.bk), ck: Number(nilai.ck) };
+  const sah = k.pb > 0 && k.pb < k.bk && k.bk < k.ck && k.ck < 100;
+  const bisaUbah = target === UMUM || khusus;
+
+  const simpan = async () => {
+    if (!sah) return addToast("Batas harus berurutan: 0 < Kurang < Memadai < Baik < 100.", "error");
+    setSaving(true);
+    let ok = false;
+    if (target === UMUM) ok = await simpanKKTP(k, ns);
+    else ok = (await FS.simpanKKTPMapel(target, khusus ? k : null, ns)).status === "success";
+    if (ok) {
+      await muat();
+      addToast(target === UMUM ? "✅ KKTP umum disimpan." : khusus ? `✅ KKTP khusus ${target} disimpan.` : `✅ ${target} memakai KKTP umum.`, "success");
+    } else addToast("Gagal menyimpan KKTP", "error");
+    setSaving(false);
+  };
+  const kembalikan = () => setNilai({ ...DEFAULT_KKTP });
+
+  const ringkas = (v) => `${v.pb} / ${v.bk} / ${v.ck}`;
+  return (
+    <div className="space-y-5">
+      <div className="bg-white p-5 space-y-4" style={{ border: "1px solid #e2e8f0", borderTop: "3px solid #16a34a", borderRadius: "0" }}>
+        <div>
+          <h3 className="font-bold uppercase tracking-wide text-sm" style={{ color: "#15803d" }}>🎯 Kriteria Ketercapaian Tujuan Pembelajaran (KKTP)</h3>
+          <p className="text-xs text-slate-500 mt-1">Empat kategori: <strong>Kurang, Memadai, Baik, Istimewa</strong>. Atur batas umum untuk semua mapel, lalu bila perlu beri KKTP khusus per mapel.</p>
+        </div>
+        <Field label="Berlaku untuk">
+          <select value={target} onChange={e => setTarget(e.target.value)} className={inp + " md:w-80"} aria-label="KKTP berlaku untuk">
+            <option value={UMUM}>Umum (semua mapel)</option>
+            {mapelList.map(m => <option key={m} value={m}>{m}{peta[m] ? " ★ khusus" : ""}</option>)}
+          </select>
+        </Field>
+        {target !== UMUM && (
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={khusus} onChange={e => { setKhusus(e.target.checked); if (!e.target.checked) setNilai({ ...umum }); }} />
+            Pakai KKTP khusus untuk {target} <span className="text-xs text-slate-400">(tidak dicentang = ikut KKTP umum: {ringkas(umum)})</span>
+          </label>
+        )}
+        {loading ? <p className="text-xs text-slate-400">Memuat KKTP...</p> : (
+          <div className="space-y-3">
+            <div className="flex overflow-hidden text-xs font-bold text-white text-center" style={{ height: 44 }}>
+              {sah ? [
+                ["Kurang", k.pb, `0–${k.pb}`], ["Memadai", k.bk - k.pb, `${k.pb + 1}–${k.bk}`], ["Baik", k.ck - k.bk, `${k.bk + 1}–${k.ck}`], ["Istimewa", 100 - k.ck, `${k.ck + 1}–100`],
+              ].map(([n, f, r], i) => <div key={n} style={{ flex: f, background: warna[i] }} className="flex flex-col items-center justify-center truncate px-1"><span>{n}</span><span style={{ fontWeight: 400 }}>{r}</span></div>)
+                : <div className="w-full flex items-center justify-center" style={{ background: "#94a3b8" }}>Batas belum berurutan</div>}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              {[["pb", "Batas atas Kurang", warna[0]], ["bk", "Batas atas Memadai", warna[1]], ["ck", "Batas atas Baik", warna[2]]].map(([key, label, c]) => (
+                <div key={key}>
+                  <label className="text-xs font-semibold block mb-1" style={{ color: c }}>{label}</label>
+                  <input type="number" min={1} max={99} value={nilai[key]} disabled={!bisaUbah}
+                    onChange={e => setNilai(p => ({ ...p, [key]: e.target.value === "" ? "" : Number(e.target.value) }))}
+                    className="w-24 border-2 px-2 py-1.5 text-sm text-center font-bold focus:outline-none disabled:bg-slate-100"
+                    style={{ borderColor: c, borderRadius: 0, color: c }} aria-label={label} />
+                </div>
+              ))}
+            </div>
+            <p className="text-xs text-slate-500">Istimewa = di atas {k.ck}. Capaian TP dianggap <strong>tercapai</strong> bila kategorinya Baik atau Istimewa. Bawaan: Kurang 0–49, Memadai 50–74, Baik 75–85, Istimewa 86–100.</p>
+          </div>
+        )}
+        <div className="flex gap-2 flex-wrap">
+          <button onClick={simpan} disabled={saving || loading || (target !== UMUM && !khusus && !peta[target])} className={btn("green")}>{saving ? "Menyimpan..." : target === UMUM ? "💾 Simpan KKTP Umum" : "💾 Simpan KKTP " + target}</button>
+          {bisaUbah && <button onClick={kembalikan} className={btn("slate")}>↺ Kembalikan ke bawaan</button>}
+        </div>
+      </div>
+
+      <div className="bg-white p-5" style={{ border: "1px solid #e2e8f0", borderRadius: 0 }}>
+        <p className="text-xs font-bold uppercase tracking-wide text-slate-600 mb-2">Ringkasan KKTP per mapel (batas atas Kurang / Memadai / Baik)</p>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
+          <div className="flex justify-between text-sm py-1" style={{ borderBottom: "1px solid #f1f5f9" }}><span className="font-bold">Umum</span><span>{ringkas(umum)}</span></div>
+          {mapelList.map(m => (
+            <button key={m} onClick={() => setTarget(m)} className="flex justify-between text-sm py-1 text-left" style={{ borderBottom: "1px solid #f1f5f9" }}>
+              <span>{m}</span><span style={{ color: peta[m] ? "#15803d" : "#94a3b8" }}>{peta[m] ? ringkas(peta[m]) + " ★" : "ikut umum"}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 // ── Kartu TP & KKTP per mapel (di Manajemen Mapel) ───────────────
 function KartuTPMapel({ mapelList, addToast, ns = "" }) {
   const [mapel, setMapel] = useState(mapelList[0] || "");
   useEffect(() => { if (!mapelList.includes(mapel)) setMapel(mapelList[0] || ""); }, [mapelList]);
   const [daftar, setDaftar] = useState([]);       // [{kode, deskripsi}]
-  const [semuaKKTP, setSemuaKKTP] = useState({}); // {mapel:{pb,bk,ck}}
-  const [kktpUmum, setKktpUmum] = useState({ ...DEFAULT_KKTP });
-  const [kktp, setKktp] = useState({ ...DEFAULT_KKTP });
-  const [khusus, setKhusus] = useState(false);
   const [tempel, setTempel] = useState("");
   const [saving, setSaving] = useState(false);
-  const [savingK, setSavingK] = useState(false);
 
   useEffect(() => {
     if (!mapel) return;
     let batal = false;
     (async () => {
-      const [t, k, u] = await Promise.all([FS.getSemuaTP(ns), FS.getKKTPMapel(ns), fetchKKTP(ns)]);
+      const t = await FS.getSemuaTP(ns);
       if (batal) return;
       setDaftar(((t.data || {})[mapel] || []).map(x => ({ ...x })));
-      const km = k.data || {};
-      setSemuaKKTP(km);
-      setKktpUmum(u);
-      setKhusus(!!km[mapel]);
-      setKktp(km[mapel] ? { ...km[mapel] } : { ...u });
     })().catch(() => {});
     return () => { batal = true; };
   }, [mapel, ns]);
@@ -1373,22 +1487,10 @@ function KartuTPMapel({ mapelList, addToast, ns = "" }) {
     if (d.status === "success") { addToast(`✅ Daftar TP ${mapel} disimpan (${d.jumlah} TP).`, "success"); }
     else addToast(d.message || "Gagal menyimpan Daftar TP", "error");
   };
-  const simpanKKTPMapel = async () => {
-    const iv = { pb: Number(kktp.pb), bk: Number(kktp.bk), ck: Number(kktp.ck) };
-    if (!(iv.pb > 0 && iv.pb < iv.bk && iv.bk < iv.ck && iv.ck < 100)) return addToast("Batas harus berurutan: 0 < PB < Berkembang < Cakap < 100.", "error");
-    setSavingK(true);
-    const d = await FS.simpanKKTPMapel(mapel, khusus ? iv : null, ns);
-    setSavingK(false);
-    if (d.status === "success") {
-      setSemuaKKTP(prev => { const n = { ...prev }; if (khusus) n[mapel] = iv; else delete n[mapel]; return n; });
-      addToast(khusus ? `✅ KKTP khusus ${mapel} disimpan.` : `✅ ${mapel} memakai KKTP umum.`, "success");
-    } else addToast(d.message || "Gagal menyimpan KKTP mapel", "error");
-  };
-
   return (
     <div className="bg-white p-5 space-y-5" style={{ border: "1px solid #e2e8f0", borderTop: "3px solid #0e7490", borderRadius: "0" }}>
       <div className="flex items-center justify-between flex-wrap gap-3">
-        <h3 className="font-bold uppercase tracking-wide text-sm" style={{ color: "#0e7490" }}>🎯 Tujuan Pembelajaran (TP) & KKTP per Mapel</h3>
+        <h3 className="font-bold uppercase tracking-wide text-sm" style={{ color: "#0e7490" }}>📝 Daftar Tujuan Pembelajaran (TP) per Mapel</h3>
         <select value={mapel} onChange={e => setMapel(e.target.value)} className={inp + " md:w-64"} aria-label="Mapel untuk TP">
           {mapelList.map(m => <option key={m}>{m}</option>)}
         </select>
@@ -1416,22 +1518,6 @@ function KartuTPMapel({ mapelList, addToast, ns = "" }) {
         </details>
       </div>
 
-      <div className="space-y-3" style={{ borderTop: "1px solid #e2e8f0", paddingTop: "16px" }}>
-        <p className="text-xs font-bold uppercase tracking-wide text-slate-600">KKTP — {mapel}</p>
-        <label className="flex items-center gap-2 text-sm">
-          <input type="checkbox" checked={khusus} onChange={e => { setKhusus(e.target.checked); if (!e.target.checked) setKktp({ ...kktpUmum }); }} />
-          Pakai KKTP khusus untuk mapel ini <span className="text-xs text-slate-400">(jika tidak, memakai KKTP umum: {kktpUmum.pb} / {kktpUmum.bk} / {kktpUmum.ck})</span>
-        </label>
-        <div className="grid grid-cols-3 gap-3">
-          {[["pb", "Batas atas Perlu Bimbingan"], ["bk", "Batas atas Berkembang"], ["ck", "Batas atas Cakap"]].map(([k, label]) => (
-            <Field key={k} label={label}>
-              <input type="number" min={1} max={99} value={kktp[k]} disabled={!khusus} onChange={e => setKktp(p => ({ ...p, [k]: e.target.value }))} className={inp} />
-            </Field>
-          ))}
-        </div>
-        <p className="text-xs text-slate-500">Mahir = di atas {kktp.ck}. Capaian TP dianggap <strong>tercapai</strong> bila kategorinya Cakap atau Mahir.</p>
-        <button onClick={simpanKKTPMapel} disabled={savingK} className={btn("green")}>{savingK ? "Menyimpan..." : "💾 Simpan KKTP Mapel"}</button>
-      </div>
     </div>
   );
 }
@@ -1502,40 +1588,12 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
   const [loadToken, setLoadToken] = useState(false);
   const [filterTokenMapel, setFilterTokenMapel] = useState(""); // "" = belum pilih, "__ALL__" = semua
   // KKTP global
-  const [kktp, setKktp] = useState({ pb: 40, bk: 65, ck: 85 });
-  const [kktpLoading, setKktpLoading] = useState(false);
-  const [kktpSaving, setKktpSaving] = useState(false);
   const [subMapel, setSubMapel] = useState("mapel");
+  const [cariToken, setCariToken] = useState("");
   // Modal edit token
   const [editModal, setEditModal] = useState(null);
   const [editTokenValue, setEditTokenValue] = useState("");
   const [editSaving, setEditSaving] = useState(false);
-
-  const loadKKTP = async () => {
-    setKktpLoading(true);
-    const data = await fetchKKTP(ns);
-    setKktp(data);
-    setKKTPGlobal(data);
-    setKktpLoading(false);
-  };
-  useEffect(() => { loadKKTP(); }, []);
-
-  const handleKKTPChange = (key, value) => {
-    const v = value === "" ? "" : Number(value);
-    setKktp(prev => ({ ...prev, [key]: v }));
-  };
-
-  const handleSaveKKTP = async () => {
-    // Validasi urutan
-    if (kktp.pb >= kktp.bk || kktp.bk >= kktp.ck) {
-      return addToast("Interval harus berurutan: Perlu Bimbingan < Berkembang < Cakap < Mahir", "error");
-    }
-    setKktpSaving(true);
-    const success = await simpanKKTP(kktp, ns);
-    if (success) { setKKTPGlobal(kktp); addToast("KKTP berhasil disimpan!", "success"); }
-    else addToast("Gagal menyimpan KKTP", "error");
-    setKktpSaving(false);
-  };
 
   const handleTambahMapel = async () => {
     const m = newMapel.trim();
@@ -1652,6 +1710,9 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
     }
   };
 
+  const _q = cariToken.trim().toLowerCase();
+  const tokenTampil = daftarToken.filter(t => (!filterTokenMapel || filterTokenMapel === "__ALL__" || t.mapel === filterTokenMapel)
+    && (!_q || String(t.token).toLowerCase().includes(_q) || String(t.asesmen).toLowerCase().includes(_q)));
   return (
     <div className="space-y-6">
       <div>
@@ -1659,7 +1720,7 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
         <p className="text-sm text-slate-500">Kelola mata pelajaran, token, dan KKM. Nama asesmen bebas diketik saat membuat token atau soal.</p>
       </div>
       <div className="flex gap-1 flex-wrap" role="tablist" aria-label="Sub menu Manajemen Mapel">
-        {[["mapel","📚 Mata Pelajaran"],["kktp","🎯 KKTP Umum"],["tp","📝 TP & KKTP Mapel"],["token","🔑 Token Ujian"],["copy","📋 Copy Soal"]].map(([id,label]) => (
+        {[["mapel","📚 Mata Pelajaran"],["kktp","🎯 KKTP"],["tp","📝 Daftar TP"],["token","🔑 Buat Token"],["tokenlist","📋 Token Aktif"],["copy","📋 Copy Soal"]].map(([id,label]) => (
           <button key={id} role="tab" aria-selected={subMapel===id} onClick={() => setSubMapel(id)} className="px-4 py-2 text-sm font-bold" style={{ background: subMapel===id ? "#003082" : "#e2e8f0", color: subMapel===id ? "#fff" : "#334155", borderRadius: 0 }}>{label}</button>
         ))}
       </div>
@@ -1682,56 +1743,7 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
 
       </>)}
 
-      {subMapel==="kktp" && (<>
-      {/* KKTP Settings */}
-      <div className="bg-white p-5 space-y-4" style={{ border: "1px solid #e2e8f0", borderTop: "3px solid #16a34a", borderRadius: "0" }}>
-        <div>
-          <h3 className="font-bold uppercase tracking-wide text-sm" style={{ color: "#15803d" }}>🎯 Kriteria Ketercapaian Tujuan Pembelajaran (KKTP)</h3>
-          <p className="text-xs text-slate-500 mt-1">Atur batas atas setiap level &mdash; berlaku untuk <strong>semua mata pelajaran</strong>. Nilai di atas batas tertinggi = Mahir.</p>
-        </div>
-        {kktpLoading ? <p className="text-xs text-slate-400">Memuat KKTP...</p> : (
-          <div className="space-y-3">
-            {/* Visualisasi rentang */}
-            <div className="flex rounded overflow-hidden text-xs font-bold text-white text-center" style={{ height: "28px" }}>
-              <div style={{ flex: kktp.pb, background: "#CC0000" }} className="flex items-center justify-center truncate px-1">Perlu Bimbingan<br/>0–{kktp.pb}</div>
-              <div style={{ flex: kktp.bk - kktp.pb, background: "#d97706" }} className="flex items-center justify-center truncate px-1">Berkembang<br/>{kktp.pb+1}–{kktp.bk}</div>
-              <div style={{ flex: kktp.ck - kktp.bk, background: "#003082" }} className="flex items-center justify-center truncate px-1">Cakap<br/>{kktp.bk+1}–{kktp.ck}</div>
-              <div style={{ flex: 100 - kktp.ck, background: "#16a34a" }} className="flex items-center justify-center truncate px-1">Mahir<br/>{kktp.ck+1}–100</div>
-            </div>
-
-            {/* Input batas atas per level */}
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              {[
-                { key: "pb", label: "Batas Atas Perlu Bimbingan", color: "#CC0000", desc: "0 – nilai ini" },
-                { key: "bk", label: "Batas Atas Berkembang", color: "#d97706", desc: `${kktp.pb+1} – nilai ini` },
-                { key: "ck", label: "Batas Atas Cakap", color: "#003082", desc: `${kktp.bk+1} – nilai ini` },
-              ].map(({ key, label, color, desc }) => (
-                <div key={key}>
-                  <label className="text-xs font-semibold block mb-1" style={{ color }}>{label}</label>
-                  <div className="flex items-center gap-2">
-                    <input
-                      type="number" min={1} max={99}
-                      value={kktp[key]}
-                      onChange={e => handleKKTPChange(key, e.target.value)}
-                      className="w-20 border-2 px-2 py-1.5 text-sm text-center font-bold focus:outline-none"
-                      style={{ borderColor: color, borderRadius: "0", color }}
-                    />
-                    <span className="text-xs text-slate-400">{desc}</span>
-                  </div>
-                </div>
-              ))}
-            </div>
-            <div className="text-xs text-slate-400 bg-slate-50 px-3 py-2" style={{ borderLeft: "3px solid #16a34a" }}>
-              <strong>Mahir:</strong> {kktp.ck + 1} &ndash; 100 &nbsp;|&nbsp; Pastikan nilai berurutan: Perlu Bimbingan &lt; Berkembang &lt; Cakap.
-            </div>
-          </div>
-        )}
-        <button onClick={handleSaveKKTP} disabled={kktpSaving} className={btn("green") + " w-full md:w-auto"}>{kktpSaving ? "Menyimpan..." : "💾 Simpan KKTP"}</button>
-      </div>
-
-      <div className="p-3 text-xs" style={{ background: "#f0fdf4", border: "1px solid #86efac", borderLeft: "4px solid #16a34a", borderRadius: "0", color: "#15803d" }}>✅ Siswa login cukup dengan NISN + token. Token harus unik per kelas. Nama asesmen bebas: ketik saja, nama yang pernah dipakai muncul sebagai saran.</div>
-      
-      </>)}
+      {subMapel==="kktp" && <KartuKKTP mapelList={mapelList} addToast={addToast} ns={ns} />}
 
       {subMapel==="tp" && (<>
       <KartuTPMapel mapelList={mapelList} addToast={addToast} ns={ns} />
@@ -1749,30 +1761,45 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
         </div>
         <button onClick={handleSimpanToken} className={btn("green") + " w-full md:w-auto"}>🔑 Simpan Token</button>
         
-        <div>
-          <div className="flex items-center justify-between mb-2"><p className="text-xs font-bold text-slate-600 uppercase">Daftar Token Aktif</p><button onClick={fetchToken} className="text-xs" style={{ color: "#003082" }}>🔄 Refresh</button></div>
-          {loadToken ? <p className="text-xs text-slate-400">Memuat...</p> : daftarToken.length === 0 ? <p className="text-xs text-slate-400">Belum ada token</p> : (<>
-            <div className="mb-3">
-              <label className="block text-xs font-bold text-slate-500 uppercase mb-1">Pilih Mapel</label>
-              <select value={filterTokenMapel} onChange={e => setFilterTokenMapel(e.target.value)} className={inp + " md:max-w-sm"}>
-                <option value="">— Pilih mapel untuk melihat token —</option>
-                <option value="__ALL__">Semua Mapel ({daftarToken.length} token)</option>
-                {[...new Set(daftarToken.map(t => t.mapel))].map(m => (
-                  <option key={m} value={m}>{m} ({daftarToken.filter(t => t.mapel === m).length} token)</option>
-                ))}
-              </select>
-            </div>
-            {!filterTokenMapel ? (
-              <p className="text-xs text-slate-400 text-center py-4" style={{ border: "1px dashed #cbd5e1" }}>👆 Pilih mapel terlebih dahulu untuk menampilkan daftar token</p>
-            ) : (
-            <div className="overflow-x-auto" style={{ border: "1px solid #e2e8f0", borderRadius: "0" }}>
-              <table className="w-full text-xs">
-                <thead><tr style={{ background: "#003082" }} className="text-white"><th className="px-3 py-2 text-left">Mapel</th><th className="px-3 py-2 text-left">Asesmen</th><th className="px-3 py-2 text-left">Token</th><th className="px-3 py-2 text-center">Status</th><th className="px-3 py-2 text-center">Edit</th><th className="px-3 py-2 text-center">Hapus</th></tr></thead>
-                <tbody>{daftarToken.filter(t => filterTokenMapel === "__ALL__" || t.mapel === filterTokenMapel).map((t, i) => (
-                  <tr key={i} style={{ background: i%2===0 ? "#fff" : "#f8fafc" }}>
+        <button onClick={() => setSubMapel("tokenlist")} className="w-full flex items-center justify-between gap-3 px-4 py-3 text-left" style={{ background: "#fffbeb", border: "2px solid #d97706", borderRadius: 0 }}>
+          <span><span className="block text-sm font-black uppercase tracking-wide" style={{ color: "#b45309" }}>📋 Daftar Token Aktif</span><span className="block text-xs text-slate-500">Lihat, salin, nonaktifkan, ubah, atau hapus token yang sudah dibuat</span></span>
+          <span className="px-3 py-1 text-sm font-black text-white flex-shrink-0" style={{ background: "#d97706" }}>{daftarToken.filter(t => t.aktif === "TRUE").length} aktif / {daftarToken.length} →</span>
+        </button>
+      </div>
+
+      </>)}
+
+      {subMapel==="tokenlist" && (
+      <div className="bg-white p-5 space-y-4" style={{ border: "1px solid #e2e8f0", borderTop: "4px solid #d97706", borderRadius: 0 }}>
+        <div className="flex items-center justify-between gap-3 flex-wrap">
+          <div>
+            <h3 className="text-lg font-black uppercase tracking-wide" style={{ color: "#b45309" }}>📋 Daftar Token Aktif</h3>
+            <p className="text-xs text-slate-500">{daftarToken.filter(t => t.aktif === "TRUE").length} token aktif, {daftarToken.filter(t => t.aktif !== "TRUE").length} nonaktif, total {daftarToken.length}</p>
+          </div>
+          <div className="flex gap-2">
+            <button onClick={() => setSubMapel("token")} className={btn("green")}>+ Buat Token Baru</button>
+            <button onClick={fetchToken} className={btn("slate")}>🔄 Refresh</button>
+          </div>
+        </div>
+        {loadToken ? <p className="text-sm text-slate-400">Memuat...</p> : daftarToken.length === 0 ? (
+          <p className="text-sm text-slate-500 text-center py-6" style={{ border: "1px dashed #cbd5e1" }}>Belum ada token. Klik "Buat Token Baru".</p>
+        ) : (<>
+          <div className="flex gap-2 flex-wrap items-center">
+            {[["", `Semua (${daftarToken.length})`], ...[...new Set(daftarToken.map(t => t.mapel))].map(m => [m, `${m} (${daftarToken.filter(t => t.mapel === m).length})`])].map(([v, label]) => (
+              <button key={v || "semua"} onClick={() => setFilterTokenMapel(v)} className="px-3 py-1.5 text-xs font-bold"
+                style={{ background: (filterTokenMapel === v || (v === "" && filterTokenMapel === "__ALL__")) ? "#003082" : "#e2e8f0", color: (filterTokenMapel === v || (v === "" && filterTokenMapel === "__ALL__")) ? "#fff" : "#334155", borderRadius: 0 }}>{label}</button>
+            ))}
+          </div>
+          <input value={cariToken} onChange={e => setCariToken(e.target.value)} placeholder="🔍 Cari token atau nama asesmen..." className={inp + " md:max-w-sm"} aria-label="Cari token" />
+          {tokenTampil.length === 0 ? <p className="text-sm text-slate-400">Tidak ada token yang cocok.</p> : (
+          <div className="overflow-x-auto" style={{ border: "1px solid #e2e8f0", borderRadius: 0 }}>
+            <table className="w-full text-sm" aria-label="Daftar token">
+              <thead><tr style={{ background: "#003082" }} className="text-white"><th className="px-3 py-2 text-left">Mapel</th><th className="px-3 py-2 text-left">Asesmen</th><th className="px-3 py-2 text-left">Token</th><th className="px-3 py-2 text-center">Status</th><th className="px-3 py-2 text-center">Edit</th><th className="px-3 py-2 text-center">Hapus</th></tr></thead>
+              <tbody>{tokenTampil.map((t, i) => (
+                  <tr key={i} style={{ background: t.aktif === "TRUE" ? (i%2===0 ? "#fff" : "#f8fafc") : "#f1f5f9", opacity: t.aktif === "TRUE" ? 1 : 0.65 }}>
                     <td className="px-3 py-2">{t.mapel}</td>
                     <td className="px-3 py-2">{t.asesmen}</td>
-                    <td className="px-3 py-2 font-mono font-bold" style={{ color: "#003082" }}>{t.token}</td>
+                    <td className="px-3 py-2 font-mono font-black text-base tracking-widest whitespace-nowrap" style={{ color: "#003082" }}>{t.token} <button onClick={() => { try { navigator.clipboard.writeText(t.token); addToast("Token " + t.token + " disalin", "success"); } catch {} }} className="ml-1 text-xs font-bold px-1.5 py-0.5 align-middle" style={{ background: "#eff6ff", color: "#003082" }} title="Salin token" aria-label={"Salin token " + t.token}>⧉</button></td>
                     <td className="px-3 py-2 text-center">
                       <button onClick={() => handleToggleStatus(t.mapel, t.asesmen, t.token, t.aktif)} className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none ${t.aktif === "TRUE" ? "bg-green-500" : "bg-gray-300"}`}>
                         <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${t.aktif === "TRUE" ? "translate-x-6" : "translate-x-1"}`} />
@@ -1787,14 +1814,11 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
                     </td>
                   </tr>
                 ))}</tbody>
-              </table>
-            </div>
-            )}
-          </>)}
-        </div>
+            </table>
+          </div>)}
+        </>)}
       </div>
-
-      </>)}
+      )}
 
       {subMapel==="copy" && (<>
       {/* ── COPY SOAL ── */}
@@ -3295,6 +3319,21 @@ function TabViewSoal({ scriptUrl, addToast, mapelList, asesmenList, ns="" }) {
   const handleOpsiImgChange = (i, img) => {
     const a = [...editData.opsi]; a[i] = makeOpsiObj(getOpsiText(a[i]), img); setED({ opsi: a });
   };
+  // Tempel beberapa baris sekaligus → mengisi opsi berurutan mulai dari kotak yang dipakai
+  const handleOpsiPaste = (e, startIdx) => {
+    const text = e.clipboardData.getData("text");
+    const lines = text.split(/\r?\n/).map(l => l.trim()).filter(l => l.length > 0);
+    if (lines.length <= 1) return;
+    e.preventDefault();
+    const a = [...editData.opsi];
+    lines.forEach((line, i) => {
+      const idx = startIdx + i;
+      if (idx < a.length) a[idx] = makeOpsiObj(line, getOpsiImg(a[idx]));
+      else a.push(line);
+    });
+    setED({ opsi: a });
+    addToast(`✅ ${lines.length} opsi di-paste sekaligus!`, "success");
+  };
   const handleAddOpsi = () => setED({ opsi: [...editData.opsi, ""] });
   const handleRemoveOpsi = (i) => {
     const removed = getOpsiText(editData.opsi[i]);
@@ -3476,6 +3515,7 @@ function TabViewSoal({ scriptUrl, addToast, mapelList, asesmenList, ns="" }) {
                   <textarea
                     value={oText}
                     onChange={e => handleOpsiChange(i, e.target.value)}
+                    onPaste={e => handleOpsiPaste(e, i)}
                     rows={2}
                     className="w-full border-2 border-slate-200 px-3 py-2 text-sm focus:outline-none focus:border-blue-400 resize-none"
                     style={{ borderRadius: "0" }}
@@ -3968,11 +4008,11 @@ function TabRekap({ scriptUrl, addToast, mapelList, asesmenList, ns="", settings
       Object.entries(mapelGroups).forEach(([mapelNama, rows]) => {
         const teksIsian = (h) => { const si = statusIsian(h); return !si.ada ? "-" : si.selesai ? `${si.benar}/${si.total} benar` : "Belum dikoreksi"; };
         const wsData = [["No","Waktu","NISN","Nama","Kelas","Asesmen","Skor Objektif","Isian Singkat","Skor Esai","Nilai Akhir","Keterangan"],
-          ...rows.map((h, i) => { const nilaiAkhir = hitungNilaiAkhir(h); const ket = getKriteria(nilaiAkhir); return [i+1, h.waktu||"", h.nisn||"", h.nama||"", h.noAbsen||"", h.asesmen||"", Number(h.skorObjektif||0), teksIsian(h), h.skorEsai !== undefined && h.skorEsai !== "" ? Number(h.skorEsai) : "-", nilaiAkhir, ket]; }),
+          ...rows.map((h, i) => { const nilaiAkhir = hitungNilaiAkhir(h); const ket = getKriteria(nilaiAkhir, undefined, h.mapel); return [i+1, h.waktu||"", h.nisn||"", h.nama||"", h.noAbsen||"", h.asesmen||"", Number(h.skorObjektif||0), teksIsian(h), h.skorEsai !== undefined && h.skorEsai !== "" ? Number(h.skorEsai) : "-", nilaiAkhir, ket]; }),
           [], ["","","","","","Rata-rata","","","", Math.round(rows.reduce((s, h) => s + hitungNilaiAkhir(h), 0) / rows.length)],
           ["","","","","","Nilai Tertinggi","","","", Math.max(...rows.map(h => hitungNilaiAkhir(h)))],
           ["","","","","","Nilai Terendah","","","", Math.min(...rows.map(h => hitungNilaiAkhir(h)))],
-          ["","","","","","Jumlah Mahir/Cakap","","","", rows.filter(h => hitungNilaiAkhir(h) >= 66).length],
+          ["","","","","","Jumlah Baik/Istimewa","","","", rows.filter(h => { const k = getKriteria(hitungNilaiAkhir(h), undefined, h.mapel); return k === "Baik" || k === "Istimewa"; }).length],
         ];
         const ws = window.XLSX.utils.aoa_to_sheet(wsData);
         ws["!cols"] = [{wch:5},{wch:18},{wch:14},{wch:25},{wch:10},{wch:16},{wch:14},{wch:16},{wch:10},{wch:12},{wch:14}];
@@ -3980,7 +4020,7 @@ function TabRekap({ scriptUrl, addToast, mapelList, asesmenList, ns="", settings
         window.XLSX.utils.book_append_sheet(wb, ws, sheetName);
       });
       const wsGabungan = window.XLSX.utils.aoa_to_sheet([["No","Waktu","NISN","Nama","Kelas","Mapel","Asesmen","Skor Objektif","Isian Singkat","Skor Esai","Nilai Akhir","Keterangan"],
-        ...filtered.map((h, i) => { const nilaiAkhir = hitungNilaiAkhir(h); const ket = getKriteria(nilaiAkhir); return [i+1, h.waktu||"", h.nisn||"", h.nama||"", h.noAbsen||"", h.mapel||"", h.asesmen||"", Number(h.skorObjektif||0), (() => { const si = statusIsian(h); return !si.ada ? "-" : si.selesai ? `${si.benar}/${si.total} benar` : "Belum dikoreksi"; })(), h.skorEsai !== undefined && h.skorEsai !== "" ? Number(h.skorEsai) : "-", nilaiAkhir, ket]; })]);
+        ...filtered.map((h, i) => { const nilaiAkhir = hitungNilaiAkhir(h); const ket = getKriteria(nilaiAkhir, undefined, h.mapel); return [i+1, h.waktu||"", h.nisn||"", h.nama||"", h.noAbsen||"", h.mapel||"", h.asesmen||"", Number(h.skorObjektif||0), (() => { const si = statusIsian(h); return !si.ada ? "-" : si.selesai ? `${si.benar}/${si.total} benar` : "Belum dikoreksi"; })(), h.skorEsai !== undefined && h.skorEsai !== "" ? Number(h.skorEsai) : "-", nilaiAkhir, ket]; })]);
       wsGabungan["!cols"] = [{wch:5},{wch:18},{wch:14},{wch:25},{wch:10},{wch:20},{wch:16},{wch:14},{wch:16},{wch:10},{wch:12},{wch:14}];
       window.XLSX.utils.book_append_sheet(wb, wsGabungan, "GABUNGAN");
       const tgl = new Date().toISOString().slice(0,10);
@@ -4121,8 +4161,8 @@ function TabRekap({ scriptUrl, addToast, mapelList, asesmenList, ns="", settings
               const adaEsai = isAdaEsai(h);
               const si = statusIsian(h);
               const sudahKoreksi = (adaEsai ? esaiSudah : true) && (si.ada ? si.selesai : true);
-              const keterangan = getKriteria(nilaiAkhir);
-              const ketStyle = { ...getKriteriaStyle(nilaiAkhir), borderRadius: "0" };
+              const keterangan = getKriteria(nilaiAkhir, undefined, h.mapel);
+              const ketStyle = { ...getKriteriaStyle(nilaiAkhir, undefined, h.mapel), borderRadius: "0" };
               return (
                 <tr key={i} style={{ background: i%2===0 ? "#fff" : "#f8fafc" }}>
                   <td className="px-3 py-2.5 text-slate-500 whitespace-nowrap">{h.waktu}</td>
@@ -4369,6 +4409,7 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
   const [sasPilih, setSasPilih] = useState({}); // {asesmen: true}
   const [savingRapor, setSavingRapor] = useState(false);
   const [exporting, setExporting] = useState(false);
+  const [lihatDeskripsi, setLihatDeskripsi] = useState(false);
 
   const terapkan = (d) => {
     setData(d);
@@ -4444,8 +4485,8 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
       const kat = (v) => v === null || v === undefined ? "-" : getKriteria(v, data.kktp);
       // 1. Ringkasan per TP
       const ws1 = X.utils.aoa_to_sheet([
-        ["Kode TP", "Deskripsi", "Jumlah Soal", "Jumlah Siswa", "Rata-rata (%)", "Siswa Tercapai", "% Tercapai", "Perlu Bimbingan", "Berkembang", "Cakap", "Mahir"],
-        ...rekap.tpList.map(t => { const r = rekap.ringkas[t.kunci]; return [t.kode, t.deskripsi, t.jumlahSoal, r.jumlahSiswa, r.rata ?? "-", r.tercapai, r.persenTercapai ?? "-", r.sebaran["Perlu Bimbingan"], r.sebaran["Berkembang"], r.sebaran["Cakap"], r.sebaran["Mahir"]]; }),
+        ["Kode TP", "Deskripsi", "Jumlah Soal", "Jumlah Siswa", "Rata-rata (%)", "Siswa Tercapai", "% Tercapai", "Kurang", "Memadai", "Baik", "Istimewa"],
+        ...rekap.tpList.map(t => { const r = rekap.ringkas[t.kunci]; return [t.kode, t.deskripsi, t.jumlahSoal, r.jumlahSiswa, r.rata ?? "-", r.tercapai, r.persenTercapai ?? "-", r.sebaran["Kurang"], r.sebaran["Memadai"], r.sebaran["Baik"], r.sebaran["Istimewa"]]; }),
       ]);
       ws1["!cols"] = [{ wch: 10 }, { wch: 60 }, { wch: 11 }, { wch: 12 }, { wch: 13 }, { wch: 14 }, { wch: 11 }, { wch: 15 }, { wch: 11 }, { wch: 8 }, { wch: 8 }];
       X.utils.book_append_sheet(wb, ws1, "Ringkasan TP");
@@ -4526,7 +4567,7 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
       {!loading && adaHasilLama && <div className="p-3 text-xs" style={{ background: "#fff7ed", border: "1px solid #f59e0b", color: "#b45309" }}>Hasil ujian lama belum menyimpan rincian jawaban per soal, jadi tidak bisa dirinci per TP. Rapor semester tetap dapat dihitung.</div>}
 
       {!loading && data && rekap && data.hasil.length > 0 && (<>
-        <div className="text-xs text-slate-500">KKTP {data.kktpKhusus ? `khusus ${mapel}` : "umum"}: Perlu Bimbingan ≤ {data.kktp.pb}, Berkembang ≤ {data.kktp.bk}, Cakap ≤ {data.kktp.ck}, Mahir di atasnya. TP dinyatakan <strong>tercapai</strong> bila Cakap atau Mahir.</div>
+        <div className="text-xs text-slate-500">KKTP {data.kktpKhusus ? `khusus ${mapel}` : "umum"}: Kurang ≤ {data.kktp.pb}, Memadai ≤ {data.kktp.bk}, Baik ≤ {data.kktp.ck}, Istimewa di atasnya. TP dinyatakan <strong>tercapai</strong> bila Baik atau Istimewa.</div>
         {adaPending && <div className="p-3 text-xs" style={{ background: "#fff7ed", border: "1px solid #f59e0b", color: "#b45309" }}>⏳ Ada soal isian/uraian yang belum dikoreksi. Soal itu belum dihitung dalam capaian TP; koreksi di menu Rekap Hasil lalu muat ulang halaman ini.</div>}
 
         {sub === "tp" && (
@@ -4546,7 +4587,7 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
                       <td className="px-3 py-2">{r.rata === null ? "–" : <Chip persen={r.rata} />}</td>
                       <td className="px-3 py-2 whitespace-nowrap">{r.persenTercapai === null ? "–" : `${r.tercapai}/${r.jumlahSiswa} (${r.persenTercapai}%)`}</td>
                       <td className="px-3 py-2"><div style={{ display: "flex", height: 12, width: 160 }} title={Object.entries(r.sebaran).map(([k, v]) => `${k}: ${v}`).join(", ")}>
-                        {[["Perlu Bimbingan", "#CC0000"], ["Berkembang", "#d97706"], ["Cakap", "#003082"], ["Mahir", "#16a34a"]].map(([k, c]) => r.jumlahSiswa > 0 && r.sebaran[k] > 0 ? <div key={k} style={{ flex: r.sebaran[k], background: c }} /> : null)}
+                        {[["Kurang", "#CC0000"], ["Memadai", "#d97706"], ["Baik", "#003082"], ["Istimewa", "#16a34a"]].map(([k, c]) => r.jumlahSiswa > 0 && r.sebaran[k] > 0 ? <div key={k} style={{ flex: r.sebaran[k], background: c }} /> : null)}
                       </div></td>
                     </tr>); })}</tbody>
                 </table>
@@ -4614,9 +4655,12 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
               </div>
               <p className="text-xs text-slate-500">Nilai rapor = rata-rata sumatif × {persenSumatif}% + SAS × {100 - persenSumatif}%. Bila salah satu komponen belum ada, nilai memakai komponen yang ada dan diberi tanda *.</p>
             </div>
+            <div className="flex justify-end">
+              <button onClick={() => setLihatDeskripsi(v => !v)} className={btn("slate")} aria-pressed={lihatDeskripsi}>{lihatDeskripsi ? "🙈 Sembunyikan Deskripsi Capaian" : "👁 Tampilkan Deskripsi Capaian"}</button>
+            </div>
             <div className="bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
               <table className="w-full text-sm" aria-label="Rapor semester">
-                <thead><tr style={{ background: "#003082", color: "#fff" }}>{["Nama", "Rata-rata Sumatif", "SAS", "Nilai Rapor", "Kategori", "TP Tinggi", "TP Rendah", "Deskripsi Capaian"].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase tracking-wide">{h}</th>)}</tr></thead>
+                <thead><tr style={{ background: "#003082", color: "#fff" }}>{["Nama", "Rata-rata Sumatif", "SAS", "Nilai Rapor", "Kategori", "TP Tinggi", "TP Rendah", ...(lihatDeskripsi ? ["Deskripsi Capaian"] : [])].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase tracking-wide">{h}</th>)}</tr></thead>
                 <tbody>{rapor.map(r => { const sw = rekap.siswa.find(x => x.nisn === r.nisn); const tt = sw ? TPX.tpTertinggiTerendah(rekap.tpList, sw.tp) : { tinggi: [], rendah: [] }; return (
                   <tr key={r.nisn} style={{ borderTop: "1px solid #f1f5f9" }}>
                     <td className="px-3 py-2">{r.nama}</td>
@@ -4626,7 +4670,7 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
                     <td className="px-3 py-2 text-xs">{r.nilaiRapor === null ? "–" : <span className="px-1.5 py-0.5 font-bold" style={getKriteriaStyle(r.nilaiRapor, data.kktp)}>{getKriteria(r.nilaiRapor, data.kktp)}</span>}</td>
                     <td className="px-3 py-2 text-xs" style={{ minWidth: 160 }}>{tt.tinggi.length ? TPX.teksTP(tt.tinggi) : "–"}</td>
                     <td className="px-3 py-2 text-xs" style={{ minWidth: 160 }}>{tt.rendah.length ? TPX.teksTP(tt.rendah) : "–"}</td>
-                    <td className="px-3 py-2 text-xs" style={{ minWidth: 280 }}>{sw ? (deskripsiSiswa(sw) || "–") : "–"}</td>
+                    {lihatDeskripsi && <td className="px-3 py-2 text-xs" style={{ minWidth: 280 }}>{sw ? (deskripsiSiswa(sw) || "–") : "–"}</td>}
                   </tr>); })}</tbody>
               </table>
             </div>
@@ -5204,6 +5248,7 @@ function GuruPanel({ addToast, onLogout, settings, onSaveSettings, mapelList, se
     { id:"rekap", icon:"📊", label:"Rekap Hasil" }, { id:"rekaptp", icon:"🎯", label:"Rekap TP & Rapor" }, { id:"pengaturan", icon:"⚙️", label:"Pengaturan Ujian" },
   ];
   const ns = kelasAktif?.namespace ?? "";
+  useEffect(() => { muatKKTPSemua(ns); }, [ns]);
   const namaKelasPanel = kelasAktif?.namaKelas || "Kelas 6";
 
   // Settings per kelas — terpisah dari settings global
@@ -6749,7 +6794,86 @@ function saveSesiAktif(s) {
 // ============================================================
 // APP UTAMA
 // ============================================================
+// ============================================================
+// Dukungan teks Arab (RTL otomatis + font Arab) di seluruh aplikasi
+// - input/textarea/editor: dir="auto" saat fokus
+// - teks soal hasil render (.prose): potongan Arab dibungkus span RTL berfont Naskh
+// - elemen lain yang memuat huruf Arab: diberi dir="auto" + data-arab (hanya atribut,
+//   struktur DOM yang dikelola React tidak diubah)
+// ============================================================
+const ARAB = "\\u0600-\\u06FF\\u0750-\\u077F\\u08A0-\\u08FF\\uFB50-\\uFDFF\\uFE70-\\uFEFF";
+const RE_ADA_ARAB = new RegExp("[" + ARAB + "]");
+const RE_RUN_ARAB = new RegExp("[" + ARAB + "]+(?:[\\s\\u00A0]+[" + ARAB + "]+)*", "g");
+function mulaiDukunganArab() {
+  if (typeof document === "undefined") return () => {};
+  try {
+    if (!document.getElementById("css-arab")) {
+      const st = document.createElement("style");
+      st.id = "css-arab";
+      st.textContent = `
+        [data-arab], .arab-run { font-family: "Noto Naskh Arabic","Amiri","Traditional Arabic","Geeza Pro","Segoe UI",Arial,sans-serif; }
+        [data-arab] { line-height: 1.9; }
+        .arab-run { font-size: 1.3em; line-height: 1.9; unicode-bidi: isolate; }
+        [contenteditable][dir], textarea[dir], input[dir] { font-family: inherit; }`;
+      document.head.appendChild(st);
+    }
+    if (!document.getElementById("font-arab")) {
+      const lk = document.createElement("link");
+      lk.id = "font-arab"; lk.rel = "stylesheet";
+      lk.href = "https://fonts.googleapis.com/css2?family=Noto+Naskh+Arabic:wght@400;700&display=swap";
+      document.head.appendChild(lk);
+    }
+  } catch {}
+
+  const proses = (teks) => {
+    const el = teks.parentElement;
+    if (!el || el.closest("script,style,textarea,input,.katex,.arab-run")) return;
+    if (!RE_ADA_ARAB.test(teks.nodeValue)) return;
+    const editor = el.closest("[contenteditable]");
+    if (editor) { const b = el.closest("div,p,li"); if (b && b !== editor) b.setAttribute("dir", "auto"); return; }
+    const blok = el.closest("p,div,li,td,th,label,button,span") || el;
+    blok.setAttribute("dir", "auto"); blok.setAttribute("data-arab", "1");
+    if (el.closest(".prose")) {
+      const nilai = teks.nodeValue; const frag = document.createDocumentFragment(); let akhir = 0, m;
+      RE_RUN_ARAB.lastIndex = 0;
+      while ((m = RE_RUN_ARAB.exec(nilai)) !== null) {
+        if (m.index > akhir) frag.appendChild(document.createTextNode(nilai.slice(akhir, m.index)));
+        const sp = document.createElement("span"); sp.className = "arab-run"; sp.setAttribute("dir", "rtl"); sp.textContent = m[0];
+        frag.appendChild(sp); akhir = m.index + m[0].length;
+      }
+      if (akhir < nilai.length) frag.appendChild(document.createTextNode(nilai.slice(akhir)));
+      teks.parentNode.replaceChild(frag, teks);
+    }
+  };
+  const telusuri = (node) => {
+    if (!node) return;
+    if (node.nodeType === 3) { proses(node); return; }
+    if (node.nodeType !== 1) return;
+    const w = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+    const daftar = []; while (w.nextNode()) daftar.push(w.currentNode);
+    daftar.forEach(proses);
+  };
+  let antre = new Set(), jadwal = false;
+  const jalan = () => { jadwal = false; const x = [...antre]; antre = new Set(); x.forEach(n => { try { if (n.isConnected) telusuri(n); } catch {} }); };
+  const mo = new MutationObserver(muts => {
+    for (const mu of muts) {
+      if (mu.type === "characterData") antre.add(mu.target);
+      else mu.addedNodes.forEach(n => antre.add(n));
+    }
+    if (!jadwal) { jadwal = true; requestAnimationFrame(jalan); }
+  });
+  mo.observe(document.body, { childList: true, subtree: true, characterData: true });
+  const fokus = (e) => {
+    const t = e.target;
+    if (t && t.nodeType === 1 && (t.matches?.("input[type=text],input:not([type]),textarea,[contenteditable]")) && !t.hasAttribute("dir")) t.setAttribute("dir", "auto");
+  };
+  document.addEventListener("focusin", fokus);
+  antre.add(document.body); jadwal = true; requestAnimationFrame(jalan);
+  return () => { mo.disconnect(); document.removeEventListener("focusin", fokus); };
+}
+
 export default function App() {
+  useEffect(() => mulaiDukunganArab(), []);
   const { toasts, addToast } = useToast();
   const sesiAwal = loadSesiAktif();
   const [mode, setMode] = useState(sesiAwal?.mode || "siswa");
@@ -6800,6 +6924,7 @@ export default function App() {
   const saveSettings = s => { setSettings(s); try { localStorage.setItem("appSettings", JSON.stringify(s)); } catch {} };
   const handleMulaiUjian = async (data) => { setSiswa(data); setMode("ujian"); try { const el = document.documentElement; if (el.requestFullscreen) await el.requestFullscreen(); else if (el.webkitRequestFullscreen) await el.webkitRequestFullscreen(); } catch {} };
   const handleSelesaiUjian = async () => { setSiswa(null); setMode("siswa"); try { if (document.fullscreenElement || document.webkitFullscreenElement) { if (document.exitFullscreen) await document.exitFullscreen(); else if (document.webkitExitFullscreen) await document.webkitExitFullscreen(); } } catch {} };
+  useEffect(() => { if (mode === "ujian" && siswa) muatKKTPSemua(siswa.ns ?? ""); }, [mode, siswa]);
   const handleGuruLogin = (kelas) => { setKelasAktif(kelas); setMode("guru"); saveSesiAktif({ mode: "guru", kelasAktif: kelas }); };
   const handleGuruLogout = () => { setKelasAktif(null); setMode("siswa"); saveSesiAktif(null); };
   const handleAdminLogin = () => { setMode("admin"); saveSesiAktif({ mode: "admin" }); };

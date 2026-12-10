@@ -127,17 +127,17 @@ export function bangunRekapTP({ hasilList, soalPerAsesmen, tpMaster = [], skorFn
   const ringkas = {};
   for (const t of tpList) {
     const nilai = siswa.map(s => s.tp[t.kunci]?.persen).filter(v => v !== null && v !== undefined);
-    const tercapai = nilai.filter(v => getKriteria(v, kktp) === "Cakap" || getKriteria(v, kktp) === "Mahir").length;
+    const tercapai = nilai.filter(v => getKriteria(v, kktp) === "Baik" || getKriteria(v, kktp) === "Istimewa").length;
     ringkas[t.kunci] = {
       jumlahSiswa: nilai.length,
       rata: nilai.length ? Math.round(nilai.reduce((a, b) => a + b, 0) / nilai.length) : null,
       tercapai,
       persenTercapai: nilai.length ? Math.round(tercapai / nilai.length * 100) : null,
       sebaran: {
-        "Perlu Bimbingan": nilai.filter(v => getKriteria(v, kktp) === "Perlu Bimbingan").length,
-        "Berkembang": nilai.filter(v => getKriteria(v, kktp) === "Berkembang").length,
-        "Cakap": nilai.filter(v => getKriteria(v, kktp) === "Cakap").length,
-        "Mahir": nilai.filter(v => getKriteria(v, kktp) === "Mahir").length,
+        "Kurang": nilai.filter(v => getKriteria(v, kktp) === "Kurang").length,
+        "Memadai": nilai.filter(v => getKriteria(v, kktp) === "Memadai").length,
+        "Baik": nilai.filter(v => getKriteria(v, kktp) === "Baik").length,
+        "Istimewa": nilai.filter(v => getKriteria(v, kktp) === "Istimewa").length,
       },
     };
   }
@@ -174,7 +174,7 @@ export function deskripsiCapaian(nama, tpList, tpSiswa, kktp, getKriteria) {
     if (!c || c.persen === null || c.persen === undefined) continue;
     const kat = getKriteria(c.persen, kktp);
     const teks = t.deskripsi ? t.deskripsi : t.kode;
-    (kat === "Cakap" || kat === "Mahir" ? tercapai : perlu).push(teks);
+    (kat === "Baik" || kat === "Istimewa" ? tercapai : perlu).push(teks);
   }
   const gabung = (a) => a.length <= 1 ? a.join("") : a.length === 2 ? a.join(" dan ") : a.slice(0, -1).join(", ") + ", dan " + a[a.length - 1];
   const bagian = [];

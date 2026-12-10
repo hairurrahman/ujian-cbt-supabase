@@ -1721,7 +1721,7 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
       </div>
       <div className="flex gap-1 flex-wrap" role="tablist" aria-label="Sub menu Manajemen Mapel">
         {[["mapel","📚 Mata Pelajaran"],["kktp","🎯 KKTP"],["tp","📝 Daftar TP"],["token","🔑 Buat Token"],["tokenlist","📋 Token Aktif"],["copy","📋 Copy Soal"]].map(([id,label]) => (
-          <button key={id} role="tab" aria-selected={subMapel===id} onClick={() => setSubMapel(id)} className="px-4 py-2 text-sm font-bold" style={{ background: subMapel===id ? "#003082" : "#e2e8f0", color: subMapel===id ? "#fff" : "#334155", borderRadius: 0 }}>{label}</button>
+          <button key={id} role="tab" aria-selected={subMapel===id} onClick={() => setSubMapel(id)} className="px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold" style={{ background: subMapel===id ? "#003082" : "#e2e8f0", color: subMapel===id ? "#fff" : "#334155", borderRadius: 0 }}>{label}</button>
         ))}
       </div>
       {subMapel==="mapel" && (<>
@@ -1791,8 +1791,32 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
             ))}
           </div>
           <input value={cariToken} onChange={e => setCariToken(e.target.value)} placeholder="🔍 Cari token atau nama asesmen..." className={inp + " md:max-w-sm"} aria-label="Cari token" />
-          {tokenTampil.length === 0 ? <p className="text-sm text-slate-400">Tidak ada token yang cocok.</p> : (
-          <div className="overflow-x-auto" style={{ border: "1px solid #e2e8f0", borderRadius: 0 }}>
+          {tokenTampil.length === 0 ? <p className="text-sm text-slate-400">Tidak ada token yang cocok.</p> : (<>
+          <div className="md:hidden space-y-2" aria-label="Daftar token (ponsel)">
+            {tokenTampil.map((t, i) => (
+              <div key={i} className="p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid " + (t.aktif === "TRUE" ? "#16a34a" : "#94a3b8"), background: t.aktif === "TRUE" ? "#fff" : "#f1f5f9" }}>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-mono font-black text-xl tracking-widest break-all" style={{ color: "#003082" }}>{t.token}</span>
+                  <button onClick={() => { try { navigator.clipboard.writeText(t.token); addToast("Token " + t.token + " disalin", "success"); } catch {} }} className="text-xs font-bold px-3 py-2 flex-shrink-0" style={{ background: "#eff6ff", color: "#003082" }} aria-label={"Salin token " + t.token}>⧉ Salin</button>
+                </div>
+                <p className="text-sm mt-1">{t.mapel}</p>
+                <p className="text-xs text-slate-500">{t.asesmen}</p>
+                <div className="flex items-center justify-between gap-2 mt-3">
+                  <label className="flex items-center gap-2 text-xs font-medium">
+                    <button onClick={() => handleToggleStatus(t.mapel, t.asesmen, t.token, t.aktif)} className={`relative inline-flex h-7 w-12 items-center rounded-full transition-colors focus:outline-none ${t.aktif === "TRUE" ? "bg-green-500" : "bg-gray-300"}`} aria-label="Ubah status token">
+                      <span className={`inline-block h-5 w-5 transform rounded-full bg-white transition-transform ${t.aktif === "TRUE" ? "translate-x-6" : "translate-x-1"}`} />
+                    </button>
+                    {t.aktif === "TRUE" ? "Aktif" : "Nonaktif"}
+                  </label>
+                  <div className="flex gap-2">
+                    <button onClick={() => openEditModal(t)} className="text-sm font-bold px-3 py-2" style={{ background: "#eff6ff", color: "#003082" }} aria-label="Edit token">✏️ Edit</button>
+                    <button onClick={() => handleHapusToken(t.mapel, t.asesmen)} className="text-sm font-bold px-3 py-2" style={{ background: "#fef2f2", color: "#CC0000" }} aria-label="Hapus token">🗑️</button>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+          <div className="hidden md:block overflow-x-auto" style={{ border: "1px solid #e2e8f0", borderRadius: 0 }}>
             <table className="w-full text-sm" aria-label="Daftar token">
               <thead><tr style={{ background: "#003082" }} className="text-white"><th className="px-3 py-2 text-left">Mapel</th><th className="px-3 py-2 text-left">Asesmen</th><th className="px-3 py-2 text-left">Token</th><th className="px-3 py-2 text-center">Status</th><th className="px-3 py-2 text-center">Edit</th><th className="px-3 py-2 text-center">Hapus</th></tr></thead>
               <tbody>{tokenTampil.map((t, i) => (
@@ -1815,7 +1839,7 @@ function TabMapel({ scriptUrl, addToast, mapelList, setMapelList, asesmenList, s
                   </tr>
                 ))}</tbody>
             </table>
-          </div>)}
+          </div></>)}
         </>)}
       </div>
       )}
@@ -4401,7 +4425,6 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
   const [diperbarui, setDiperbarui] = useState(null);
   const reqRef = useRef(0);
   const [sub, setSub] = useState("tp");
-  const [rombel, setRombel] = useState("Semua");
   const [loading, setLoading] = useState(false);
   const [data, setData] = useState(null); // {hasil, soalPerAsesmen, tpMaster, kktp, bobotObj, bobotEsai, rapor}
   const [siswaPilih, setSiswaPilih] = useState("");
@@ -4454,8 +4477,7 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
   }, [mapel, ns]);
   useEffect(() => { muat(false); }, [muat]);
 
-  const daftarRombel = data ? ["Semua", ...[...new Set(data.hasil.map(h => h.noAbsen).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), "id", { numeric: true }))] : ["Semua"];
-  const hasilTersaring = data ? data.hasil.filter(h => rombel === "Semua" || h.noAbsen === rombel) : [];
+  const hasilTersaring = data ? data.hasil : [];
   const sasDaftar = Object.keys(sasPilih).filter(a => sasPilih[a]);
 
   const rekap = data ? TPX.bangunRekapTP({
@@ -4523,7 +4545,7 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
       <select value={value} onChange={e => onChange(e.target.value)} className={inp + " mt-1"}>{opts.map(o => <option key={o}>{o}</option>)}</select>
     </label>
   );
-  const Sel_sub = [["tp", "📊 Per TP & Kelas"], ["siswa", "👤 Per Siswa"], ["rapor", "🧾 Rapor Semester"]];
+  const Sel_sub = [["tp", "📊 Per TP"], ["siswa", "👤 Per Siswa"], ["rapor", "🧾 Rapor Semester"]];
   const Chip = ({ persen }) => persen === null || persen === undefined
     ? <span className="text-slate-300">–</span>
     : <span className="px-1.5 py-0.5 text-xs font-bold" style={getKriteriaStyle(persen, data.kktp)}>{persen}</span>;
@@ -4551,14 +4573,13 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
         </div>
       )}
 
-      <div className="bg-white p-4 grid grid-cols-1 md:grid-cols-2 gap-3" style={{ border: "1px solid #e2e8f0", borderRadius: "0" }}>
+      <div className="bg-white p-4" style={{ border: "1px solid #e2e8f0", borderRadius: "0" }}>
         <Sel label="Mata Pelajaran" value={mapel} onChange={setMapel} opts={mapelList} />
-        <Sel label="Kelas / Rombel" value={rombel} onChange={setRombel} opts={daftarRombel} />
       </div>
 
       <div className="flex gap-1 flex-wrap">
         {Sel_sub.map(([id, label]) => (
-          <button key={id} onClick={() => setSub(id)} className="px-4 py-2 text-sm font-bold" style={{ background: sub === id ? "#003082" : "#e2e8f0", color: sub === id ? "#fff" : "#334155", borderRadius: 0 }}>{label}</button>
+          <button key={id} onClick={() => setSub(id)} className="flex-1 sm:flex-none px-3 sm:px-4 py-2 text-xs sm:text-sm font-bold" style={{ background: sub === id ? "#003082" : "#e2e8f0", color: sub === id ? "#fff" : "#334155", borderRadius: 0 }}>{label}</button>
         ))}
       </div>
 
@@ -4574,7 +4595,24 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
           <div className="space-y-5">
             {belumAdaTP && <div className="p-4 text-sm bg-white" style={{ border: "1px solid #e2e8f0" }}>Belum ada soal yang diberi Kode TP untuk {mapel}. Isi Kode TP di Input Soal / Lihat Soal, atau lewat kolom Kode TP pada template Excel.</div>}
             {!belumAdaTP && (<>
-              <div className="bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
+              <div className="md:hidden space-y-2" aria-label="Ringkasan per TP (ponsel)">
+                {rekap.tpList.map(t => { const r = rekap.ringkas[t.kunci]; return (
+                  <div key={t.kunci} className="bg-white p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #003082" }}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-black">{t.kode}</span>
+                      <span className="text-xs text-slate-500">{t.jumlahSoal} soal{t.jumlahSoal > 0 && t.jumlahSoal < 3 && <span style={{ color: "#b45309" }}> ⚠</span>}</span>
+                    </div>
+                    <p className="text-xs text-slate-600 mt-1">{t.deskripsi || <span className="text-slate-300">(belum ada deskripsi)</span>}</p>
+                    <div className="flex items-center justify-between mt-2 text-sm">
+                      <span>Rata-rata: {r.rata === null ? "–" : <Chip persen={r.rata} />}</span>
+                      <span className="text-xs">Tercapai: {r.persenTercapai === null ? "–" : `${r.tercapai}/${r.jumlahSiswa} (${r.persenTercapai}%)`}</span>
+                    </div>
+                    <div className="mt-2" style={{ display: "flex", height: 10, width: "100%" }}>
+                      {[["Kurang", "#CC0000"], ["Memadai", "#d97706"], ["Baik", "#003082"], ["Istimewa", "#16a34a"]].map(([k, c]) => r.jumlahSiswa > 0 && r.sebaran[k] > 0 ? <div key={k} style={{ flex: r.sebaran[k], background: c }} /> : null)}
+                    </div>
+                  </div>); })}
+              </div>
+              <div className="hidden md:block bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
                 <table className="w-full text-sm" aria-label="Ringkasan per TP">
                   <thead><tr style={{ background: "#003082", color: "#fff" }}>
                     {["TP", "Deskripsi", "Soal", "Rata-rata", "Tercapai", "Sebaran"].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase tracking-wide">{h}</th>)}
@@ -4595,14 +4633,15 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
 
               <div className="bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
                 <p className="px-3 pt-3 text-xs font-bold uppercase tracking-wide text-slate-600">Matriks capaian siswa per TP (%)</p>
+                <p className="px-3 pb-1 text-xs text-slate-400 md:hidden">Geser ke samping untuk melihat TP lainnya. Kolom nama tetap terlihat.</p>
                 <table className="w-full text-sm" aria-label="Matriks siswa per TP">
                   <thead><tr style={{ background: "#f1f5f9" }}>
-                    <th className="text-left px-3 py-2 text-xs">Nama</th>
+                    <th className="text-left px-3 py-2 text-xs" style={{ position: "sticky", left: 0, background: "#f1f5f9", zIndex: 1, minWidth: 110 }}>Nama</th>
                     {rekap.tpList.map(t => <th key={t.kunci} className="px-2 py-2 text-xs whitespace-nowrap" title={t.deskripsi}>{t.kode}</th>)}
                   </tr></thead>
                   <tbody>{rekap.siswa.map(s => (
                     <tr key={s.nisn} style={{ borderTop: "1px solid #f1f5f9" }}>
-                      <td className="px-3 py-1.5 whitespace-nowrap">{s.nama}</td>
+                      <td className="px-3 py-1.5 text-xs sm:text-sm" style={{ position: "sticky", left: 0, background: "#fff", zIndex: 1, minWidth: 110, maxWidth: 150 }}>{s.nama}</td>
                       {rekap.tpList.map(t => <td key={t.kunci} className="px-2 py-1.5 text-center"><Chip persen={s.tp[t.kunci]?.persen} /></td>)}
                     </tr>))}</tbody>
                 </table>
@@ -4617,7 +4656,15 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
               <div className="bg-white p-4" style={{ border: "1px solid #e2e8f0" }}>
                 <Sel label="Siswa" value={siswaTerpilih?.nama || ""} onChange={nm => setSiswaPilih(rekap.siswa.find(s => s.nama === nm)?.nisn || "")} opts={rekap.siswa.map(s => s.nama)} />
               </div>
-              {siswaTerpilih && (<div className="bg-white p-4 space-y-3" style={{ border: "1px solid #e2e8f0" }}>
+              {siswaTerpilih && (<div className="md:hidden space-y-2" aria-label="Capaian siswa per TP (ponsel)">
+                {rekap.tpList.filter(t => siswaTerpilih.tp[t.kunci]).map(t => { const c = siswaTerpilih.tp[t.kunci]; return (
+                  <div key={t.kunci} className="bg-white p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #003082" }}>
+                    <div className="flex items-center justify-between gap-2"><span className="font-black">{t.kode}</span><Chip persen={c.persen} /></div>
+                    {t.deskripsi && <p className="text-xs text-slate-600 mt-1">{t.deskripsi}</p>}
+                    <p className="text-xs text-slate-500 mt-1">Poin {c.dapat} / {c.max}{c.pending > 0 && <span style={{ color: "#b45309" }}> ⏳{c.pending} belum dikoreksi</span>} · {c.persen === null ? "Menunggu koreksi" : getKriteria(c.persen, data.kktp)}</p>
+                  </div>); })}
+              </div>)}
+              {siswaTerpilih && (<div className="hidden md:block bg-white p-4 space-y-3" style={{ border: "1px solid #e2e8f0" }}>
                 <table className="w-full text-sm" aria-label="Capaian siswa per TP">
                   <thead><tr style={{ background: "#f1f5f9" }}>{["TP", "Deskripsi", "Poin", "Capaian", "Kategori"].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase">{h}</th>)}</tr></thead>
                   <tbody>{rekap.tpList.filter(t => siswaTerpilih.tp[t.kunci]).map(t => { const c = siswaTerpilih.tp[t.kunci]; return (
@@ -4655,10 +4702,26 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
               </div>
               <p className="text-xs text-slate-500">Nilai rapor = rata-rata sumatif × {persenSumatif}% + SAS × {100 - persenSumatif}%. Bila salah satu komponen belum ada, nilai memakai komponen yang ada dan diberi tanda *.</p>
             </div>
-            <div className="flex justify-end">
-              <button onClick={() => setLihatDeskripsi(v => !v)} className={btn("slate")} aria-pressed={lihatDeskripsi}>{lihatDeskripsi ? "🙈 Sembunyikan Deskripsi Capaian" : "👁 Tampilkan Deskripsi Capaian"}</button>
+            <div className="flex sm:justify-end">
+              <button onClick={() => setLihatDeskripsi(v => !v)} className={btn("slate") + " w-full sm:w-auto"} aria-pressed={lihatDeskripsi}>{lihatDeskripsi ? "🙈 Sembunyikan Deskripsi Capaian" : "👁 Tampilkan Deskripsi Capaian"}</button>
             </div>
-            <div className="bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
+            <div className="md:hidden space-y-2" aria-label="Rapor semester (ponsel)">
+              {rapor.map(r => { const sw = rekap.siswa.find(x => x.nisn === r.nisn); const tt = sw ? TPX.tpTertinggiTerendah(rekap.tpList, sw.tp) : { tinggi: [], rendah: [] }; return (
+                <div key={r.nisn} className="bg-white p-3" style={{ border: "1px solid #e2e8f0", borderLeft: "4px solid #d97706" }}>
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-bold text-sm">{r.nama}</span>
+                    <span className="text-right flex-shrink-0">
+                      <span className="text-xl font-black">{r.nilaiRapor ?? "–"}{!r.lengkap && "*"}</span>
+                      {r.nilaiRapor !== null && <span className="block text-xs px-1.5 py-0.5 font-bold" style={getKriteriaStyle(r.nilaiRapor, data.kktp)}>{getKriteria(r.nilaiRapor, data.kktp)}</span>}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">Rata-rata sumatif: <strong>{r.rataSumatif ?? "–"}</strong> · SAS: <strong>{r.nilaiSAS ?? "–"}</strong></p>
+                  <p className="text-xs mt-2"><span className="font-bold" style={{ color: "#15803d" }}>TP Tinggi:</span> {tt.tinggi.length ? TPX.teksTP(tt.tinggi) : "–"}</p>
+                  <p className="text-xs mt-1"><span className="font-bold" style={{ color: "#CC0000" }}>TP Rendah:</span> {tt.rendah.length ? TPX.teksTP(tt.rendah) : "–"}</p>
+                  {lihatDeskripsi && <p className="text-xs mt-2 p-2 bg-slate-50" style={{ borderLeft: "3px solid #003082" }}>{sw ? (deskripsiSiswa(sw) || "–") : "–"}</p>}
+                </div>); })}
+            </div>
+            <div className="hidden md:block bg-white overflow-x-auto" style={{ border: "1px solid #e2e8f0" }}>
               <table className="w-full text-sm" aria-label="Rapor semester">
                 <thead><tr style={{ background: "#003082", color: "#fff" }}>{["Nama", "Rata-rata Sumatif", "SAS", "Nilai Rapor", "Kategori", "TP Tinggi", "TP Rendah", ...(lihatDeskripsi ? ["Deskripsi Capaian"] : [])].map(h => <th key={h} className="text-left px-3 py-2 text-xs uppercase tracking-wide">{h}</th>)}</tr></thead>
                 <tbody>{rapor.map(r => { const sw = rekap.siswa.find(x => x.nisn === r.nisn); const tt = sw ? TPX.tpTertinggiTerendah(rekap.tpList, sw.tp) : { tinggi: [], rendah: [] }; return (

@@ -125,6 +125,24 @@ Tanpa langkah ini klon mulai kosong.
 
 ---
 
+## Cara kerja login & asesmen (Tahap 1)
+
+- **Login siswa = NISN + Token.** Mata pelajaran dan asesmen ditentukan otomatis dari token.
+- **Token unik per kelas**, huruf besar otomatis, simbol bebas. Token yang sudah dipakai paket lain ditolak
+  (pesan menyebut paket pemakainya). Bila data lama punya token kembar, siswa diberi pilihan ujian.
+- **Nama asesmen bebas**: ketik saat membuat token atau soal (mis. "Sumatif Bab 1", "Sumatif Akhir Semester Ganjil").
+  Nama yang pernah dipakai muncul sebagai tombol saran; spasi berlebih dirapikan otomatis.
+  Sumatif 1–8 selalu tersedia sebagai saran. Tidak ada lagi menu "Jenis Asesmen" di Manajemen Mapel.
+
+## Sesi ujian terkunci (logika keamanan terbaru)
+
+- Tabel `sesi` menyimpan status kunci ujian siswa dan log pelanggaran (terkunci / disetujui / ditolak / dilanjutkan).
+  Jawaban siswa tetap di perangkat siswa, hanya status kunci yang ke server.
+- Pada login, setelah paket diketahui dari token, aplikasi memeriksa status kunci. Siswa yang terkunci atau ditolak
+  tidak bisa masuk sampai guru memutuskan. Guru mengelola lewat menu sesi di panel guru.
+- **Kalau database sudah dibuat sebelum fitur ini, jalankan ulang `schema.sql` di SQL Editor** (aman diulang,
+  tidak menghapus data) supaya tabel `sesi` terbentuk. Data sesi tidak ikut dipindah dari Firestore karena bersifat sementara.
+
 ## Sebelum dipakai ujian
 
 - Uji satu siklus penuh di klon: siswa mengerjakan → kumpulkan → cek rekap → koreksi isian/uraian → simpan.

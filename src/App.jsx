@@ -4347,10 +4347,19 @@ function TabRekap({ scriptUrl, addToast, mapelList, asesmenList, ns="", settings
 // ============================================================
 // REKAP TP — capaian per Tujuan Pembelajaran + rapor semester
 // ============================================================
+const _cacheRekapTP = new Map(); // `${ns}|${mapel}` → data terakhir (tampil cepat, lalu diperbarui di latar)
 function TabRekapTP({ addToast, mapelList, ns = "" }) {
   mapelList = mapelList || DEFAULT_MAPEL;
-  const [mapel, setMapel] = useState(mapelList[0] || "");
-  useEffect(() => { if (!mapelList.includes(mapel)) setMapel(mapelList[0] || ""); }, [mapelList]);
+  const kunciMapelTP = "rekaptp_mapel_" + (ns || "default");
+  const [mapel, setMapelState] = useState(() => {
+    let tersimpan = ""; try { tersimpan = localStorage.getItem(kunciMapelTP) || ""; } catch {}
+    return mapelList.includes(tersimpan) ? tersimpan : (mapelList[0] || "");
+  });
+  const setMapel = (m) => { setMapelState(m); try { localStorage.setItem(kunciMapelTP, m); } catch {} };
+  useEffect(() => { if (mapelList.length && !mapelList.includes(mapel)) setMapelState(mapelList[0]); }, [mapelList]);
+  const [galat, setGalat] = useState("");
+  const [diperbarui, setDiperbarui] = useState(null);
+  const reqRef = useRef(0);
   const [sub, setSub] = useState("tp");
   const [rombel, setRombel] = useState("Semua");
   const [loading, setLoading] = useState(false);
@@ -4361,37 +4370,48 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
   const [savingRapor, setSavingRapor] = useState(false);
   const [exporting, setExporting] = useState(false);
 
-  const muat = useCallback(async () => {
+  const terapkan = (d) => {
+    setData(d);
+    setPersenSumatif(Number(d.rapor.persenSumatif));
+    const pil = {};
+    d.daftarAsesmen.forEach(a => { pil[a] = TPX.adalahSAS(a, d.rapor.sasAsesmen); });
+    setSasPilih(pil);
+  };
+  const muat = useCallback(async (paksa = false) => {
     if (!mapel) return;
-    setLoading(true);
+    const idReq = ++reqRef.current;                 // hasil permintaan lama (mapel sebelumnya) diabaikan
+    const kc = ns + "|" + mapel;
+    const cache = _cacheRekapTP.get(kc);
+    setGalat("");
+    if (cache && !paksa) { terapkan(cache.data); setDiperbarui(cache.waktu); setLoading(false); }
+    else { setData(null); setLoading(true); }
     try {
-      const [h, t, km, ku, b, r] = await Promise.all([
-        FS.getHasilPerMapel({ mapel }, ns), FS.getSemuaTP(ns), FS.getKKTPMapel(ns), fetchKKTP(ns), FS.getBobotNilai(ns), FS.getPengaturanRapor(ns),
+      const [h, t, km, ku, b, r, sp] = await Promise.all([
+        FS.getHasilPerMapel({ mapel }, ns), FS.getSemuaTP(ns), FS.getKKTPMapel(ns), fetchKKTP(ns), FS.getBobotNilai(ns), FS.getPengaturanRapor(ns), FS.getTPSoalMapel(mapel, ns),
       ]);
-      const hasil = h.status === "success" ? h.data : [];
+      if (h.status !== "success") throw new Error(h.message || "Gagal mengambil hasil ujian");
+      if (sp.status !== "success") throw new Error(sp.message || "Gagal mengambil soal");
+      const hasil = h.data;
       const daftarAsesmen = [...new Set(hasil.map(x => x.asesmen).filter(Boolean))];
-      const soalPerAsesmen = {};
-      await Promise.all(daftarAsesmen.map(async as => {
-        const d = await FS.getSoalGuru({ mapel, asesmen: as }, ns);
-        soalPerAsesmen[as] = d.status === "success" ? d.soal : [];
-      }));
-      const rapor = r.data;
-      setData({
-        hasil, soalPerAsesmen, daftarAsesmen,
+      const d = {
+        hasil, soalPerAsesmen: sp.data, daftarAsesmen,
         tpMaster: (t.data || {})[mapel] || [],
         kktp: (km.data || {})[mapel] || ku,
         kktpKhusus: !!(km.data || {})[mapel],
         bobotObj: Number(b.data?.bobot_objektif) || 80, bobotEsai: Number(b.data?.bobot_esai) || 20,
-        rapor,
-      });
-      setPersenSumatif(Number(rapor.persenSumatif));
-      const pil = {};
-      daftarAsesmen.forEach(a => { pil[a] = TPX.adalahSAS(a, rapor.sasAsesmen); });
-      setSasPilih(pil);
-    } catch (e) { addToast("Gagal memuat data Rekap TP: " + e.message, "error"); setData(null); }
-    finally { setLoading(false); }
+        rapor: r.data,
+      };
+      if (idReq !== reqRef.current) return;
+      const waktu = new Date();
+      _cacheRekapTP.set(kc, { data: d, waktu });
+      terapkan(d); setDiperbarui(waktu);
+    } catch (e) {
+      if (idReq !== reqRef.current) return;
+      setGalat(e.message || "Gagal memuat data");
+      if (!cache) setData(null);
+    } finally { if (idReq === reqRef.current) setLoading(false); }
   }, [mapel, ns]);
-  useEffect(() => { muat(); }, [muat]);
+  useEffect(() => { muat(false); }, [muat]);
 
   const daftarRombel = data ? ["Semua", ...[...new Set(data.hasil.map(h => h.noAbsen).filter(Boolean))].sort((a, b) => String(a).localeCompare(String(b), "id", { numeric: true }))] : ["Semua"];
   const hasilTersaring = data ? data.hasil.filter(h => rombel === "Semua" || h.noAbsen === rombel) : [];
@@ -4477,8 +4497,18 @@ function TabRekapTP({ addToast, mapelList, ns = "" }) {
           <h2 className="text-xl font-black uppercase tracking-wide" style={{ color: "#003082" }}>Rekap TP & Rapor</h2>
           <p className="text-sm text-slate-500">Capaian siswa per Tujuan Pembelajaran dan nilai rapor semester.</p>
         </div>
-        <button onClick={ekspor} disabled={exporting || loading} className={btn("green")}>{exporting ? "Mengekspor..." : "📥 Ekspor Excel"}</button>
+        <div className="flex gap-2 flex-wrap items-center">
+          <button onClick={() => muat(true)} disabled={loading} className={btn("slate")} aria-label="Muat ulang data">{loading ? "⏳ Memuat..." : "🔄 Muat Ulang"}</button>
+          <button onClick={ekspor} disabled={exporting || loading || !data} className={btn("green")}>{exporting ? "Mengekspor..." : "📥 Ekspor Excel"}</button>
+        </div>
       </div>
+      {diperbarui && !galat && <p className="text-xs text-slate-400">Data diperbarui pukul {diperbarui.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit" })}. Tekan Muat Ulang setelah ada siswa baru selesai atau koreksi.</p>}
+      {galat && (
+        <div className="p-3 text-sm flex items-center justify-between gap-3 flex-wrap" style={{ background: "#fef2f2", border: "1px solid #fca5a5", color: "#991b1b" }} role="alert">
+          <span>Gagal memuat: {galat}</span>
+          <button onClick={() => muat(true)} className={btn("red")}>Coba Lagi</button>
+        </div>
+      )}
 
       <div className="bg-white p-4 grid grid-cols-1 md:grid-cols-2 gap-3" style={{ border: "1px solid #e2e8f0", borderRadius: "0" }}>
         <Sel label="Mata Pelajaran" value={mapel} onChange={setMapel} opts={mapelList} />

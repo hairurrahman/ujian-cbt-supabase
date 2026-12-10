@@ -46,6 +46,7 @@ async function sbList(table, filters = {}, select = "*", order = null) {
     });
     if (!rows || rows.length === 0) break;
     out.push(...rows);
+    if (rows.length < PAGE) break; // halaman terakhir: tak perlu permintaan kosong tambahan
   }
   return out;
 }
@@ -463,6 +464,15 @@ export async function getSoalGuru({ mapel, asesmen }, ns = "") {
     const rows = await sbList("soal", { ns, mapel, asesmen });
     return { status:"success", soal: rows.map(soalDariRow) };
   } catch(e) { return { status:"error", message:e.message }; }
+}
+// Ringan: hanya id, asesmen, tp (tanpa gambar/teks soal) untuk Rekap TP
+export async function getTPSoalMapel(mapel, ns = "") {
+  try {
+    const rows = await sbList("soal", { ns, mapel }, "id,asesmen,tp");
+    const per = {};
+    for (const r of rows) (per[r.asesmen] = per[r.asesmen] || []).push({ id: r.id, tp: r.tp || "" });
+    return { status:"success", data: per };
+  } catch(e) { return { status:"error", message:e.message, data:{} }; }
 }
 export async function tambahSoal(p, ns = "") {
   try {
